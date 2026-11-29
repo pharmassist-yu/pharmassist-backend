@@ -1,22 +1,35 @@
 # PharmAssist – Backend
 Spring Boot (Java) REST API for the PharmAssist application.
 
+## Prerequisites
+
+- Git, JDK 21, and Docker with the Docker engine running.
+- The repository includes the Maven Wrapper, which downloads Maven on first use.
+
+## Local setup
+
+```sh
+git clone https://github.com/pharmassist-yu/pharmassist-backend.git
+cd pharmassist-backend
+java -version
+docker info
+```
+
+Confirm that Java reports version 21 and Docker can reach its engine.
+
 ## Local database (MySQL 8)
 
 The backend uses a real MySQL 8 database in all environments, including tests.
 For local development, run MySQL in Docker on port **3307**:
 
 ```sh
-docker run -d --name pharmassist-mysql \
-  -e MYSQL_ROOT_PASSWORD=<root-password> \
-  -e MYSQL_DATABASE=pharmassist \
-  -e MYSQL_USER=pharmassist \
-  -e MYSQL_PASSWORD=<app-password> \
-  -p 3307:3306 \
-  mysql:8.0
+docker run -d --name pharmassist-mysql -e MYSQL_ROOT_PASSWORD='change-root-password' -e MYSQL_DATABASE=pharmassist -e MYSQL_USER=pharmassist -e MYSQL_PASSWORD='change-app-password' -p 127.0.0.1:3307:3306 mysql:8.0
 ```
 
-If the container already exists, start it with `docker start pharmassist-mysql`.
+Replace both example passwords before running the command. Use the application password again in
+`.env` below. If the container already exists, use `docker start pharmassist-mysql` with its existing
+credentials. Check `docker logs pharmassist-mysql` and wait until MySQL is ready for connections on
+port 3306 before starting the backend.
 
 ## Environment variables
 
@@ -28,14 +41,18 @@ If the container already exists, start it with `docker start pharmassist-mysql`.
 | `PHARMASSIST_CORS_ALLOWED_ORIGINS` | `http://localhost:8081,http://localhost:19006` | Origins allowed to call `/api/**` |
 
 For local development, copy `.env.example` to `.env` and set `DB_PASSWORD`.
+Use `cp .env.example .env` on macOS or Linux, or `Copy-Item .env.example .env` in Windows PowerShell.
+Set `DB_PASSWORD` to the application user's password from the Docker command.
 The backend reads `.env` automatically when started from the project root.
 `.env` is git-ignored: never commit real passwords. Real environment variables take precedence over `.env`.
 
 ## Running
 
 ```sh
-./mvnw spring-boot:run        # Windows: mvnw.cmd spring-boot:run
+./mvnw spring-boot:run
 ```
+
+On Windows PowerShell, run `.\mvnw.cmd spring-boot:run`.
 
 Then check:
 
@@ -45,8 +62,10 @@ Then check:
 ## Tests
 
 ```sh
-./mvnw clean verify           # Windows: mvnw.cmd clean verify
+./mvnw clean verify
 ```
+
+On Windows PowerShell, run `.\mvnw.cmd clean verify`.
 
 The integration tests must run against the **local Docker MySQL 8** database described above
 (`pharmassist-mysql` on port 3307), so it must be running and `DB_PASSWORD` must be set (via `.env`
