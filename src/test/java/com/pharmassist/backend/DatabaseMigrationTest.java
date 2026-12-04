@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.util.List;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
@@ -40,10 +41,29 @@ class DatabaseMigrationTest {
 
 	@Test
 	void initialMigrationIsApplied() {
-		MigrationInfo current = flyway.info().current();
-		assertThat(current).isNotNull();
-		assertThat(current.getVersion().getVersion()).isEqualTo("1");
-		assertThat(current.getState()).isEqualTo(MigrationState.SUCCESS);
+		assertMigrationSucceeded("1");
+	}
+
+	@Test
+	void coreMedicationSchemaMigrationIsApplied() {
+		assertMigrationSucceeded("2");
+
+		List<String> tables = jdbcTemplate.queryForList("""
+				SELECT table_name FROM information_schema.tables
+				WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'
+				""", String.class);
+		assertThat(tables).contains(
+				"pharmaceutical_form", "route_of_administration", "unit", "active_ingredient",
+				"dataset_version", "source_document", "medication_product", "medication_source",
+				"medication_route", "medication_active_ingredient");
+	}
+
+	private void assertMigrationSucceeded(String version) {
+		assertThat(flyway.info().applied()).anySatisfy((MigrationInfo migration) -> {
+			assertThat(migration.getVersion()).isNotNull();
+			assertThat(migration.getVersion().getVersion()).isEqualTo(version);
+			assertThat(migration.getState()).isEqualTo(MigrationState.SUCCESS);
+		});
 	}
 
 	@Test
