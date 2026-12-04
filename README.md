@@ -76,10 +76,32 @@ whatever `DB_URL` points to, apply Flyway migrations and write test data.
 
 - The schema is managed only by Flyway. Hibernate runs with `ddl-auto=validate` and never changes the schema.
 - Migrations live in `src/main/resources/db/migration` and are named `V<version>__<description>.sql`,
-  e.g. `V2__create_users_table.sql`.
+  e.g. `V2__create_core_medication_schema.sql`.
 - Pending migrations run automatically when the application starts. Applied migrations are recorded
   in the `flyway_schema_history` table.
 - Never edit a migration that has already been applied; add a new migration instead.
+
+### Core medication schema (SCRUM-109)
+
+V2 implements the medication search and details subset of the
+[P-12a schema and ERD](https://github.com/pharmassist-yu/pharmassist-data/tree/main/docs/Medication%20Data%20Schema).
+It requires MySQL 8.0.16 or later for enforced `CHECK` constraints.
+
+- `medication_product` stores the product name, pharmaceutical form, primary source, dataset version
+  and review status. Product names can repeat across variants.
+- `medication_active_ingredient` stores one row per product and declared ingredient. Each row keeps
+  its strength, units, concentration basis, normalized value and source section.
+- `medication_route` supports multiple routes per product. Route and ingredient rows must reference
+  a document linked to that product through `medication_source`.
+- `source_document` records the KÜB or KT URL, version, access and review dates, and file hash.
+
+Write the lookup, dataset version and document rows first, followed by the product, its document
+links, its ingredients and its routes. The import or review workflow should validate the primary KÜB
+link, at least one ingredient and route, the combination flag against ingredient count, and the
+normalized strength against its units. These checks depend on multiple rows.
+
+V2 creates empty tables. Medication import, API endpoints, optional package and synonym tables,
+and the full risk and review schemas are separate work.
 
 ## Cloud Database Service Comparison
 
