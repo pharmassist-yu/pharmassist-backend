@@ -33,7 +33,7 @@ class Scrum119TraceabilityTest {
                 """, (row, index) -> new Sample(row.getString("sample_id"), row.getLong("medication_id")));
 
         assertThat(samples).extracting(Sample::id).containsExactlyInAnyOrder(
-                "S01", "S02", "S03", "S04", "S05", "S07", "S08", "S10", "S11",
+                "S01", "S02", "S03", "S04", "S05", "S07", "S08", "S09", "S10", "S11",
                 "S13", "S14", "S15", "S16", "S17", "S18", "S19", "S20", "S21", "S22");
 
         for (Sample sample : samples) {
