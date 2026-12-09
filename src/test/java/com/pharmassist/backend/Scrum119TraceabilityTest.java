@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.tuple;
 import com.pharmassist.backend.medication.MedicationTraceabilityService;
 import com.pharmassist.backend.medication.MedicationTraceabilityService.SectionCoverage;
 import com.pharmassist.backend.medication.MedicationTraceabilityService.Source;
+import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -73,13 +74,24 @@ class Scrum119TraceabilityTest {
                 assertThat(section.sourceSection()).isNotBlank();
             });
 
-            if (trace.reviews().isEmpty()) {
-                var verification = trace.verification();
-                assertThat(List.of(verification.validationStatus(), verification.nameStatus(),
-                        verification.formStatus(), verification.routeStatus())).doesNotContain("VERIFIED");
-                assertThat(trace.ingredients()).allSatisfy(ingredient ->
-                        assertThat(ingredient.verificationStatus()).isNotEqualTo("VERIFIED"));
-            }
+            int reviewDay = switch (sample.id()) {
+                case "S01" -> 4;
+                case "S02", "S03", "S07", "S08" -> 5;
+                default -> 7;
+            };
+            assertThat(trace.reviews()).as("%s review history", sample.id()).anySatisfy(review -> {
+                assertThat(review.reviewer()).isEqualTo("Hatice K\u00fcbra");
+                assertThat(review.reviewDate()).isEqualTo(LocalDate.of(2026, 12, reviewDay));
+                assertThat(review.outcome()).isEqualTo("APPROVED");
+                assertThat(review.checkedFieldsJson()).contains(
+                        "product_name", "active_ingredients", "pharmaceutical_form", "routes");
+            });
+            var verification = trace.verification();
+            assertThat(verification.validationStatus()).isEqualTo("DRAFT");
+            assertThat(List.of(verification.nameStatus(), verification.formStatus(),
+                    verification.routeStatus())).containsOnly("VERIFIED");
+            assertThat(trace.ingredients()).allSatisfy(ingredient ->
+                    assertThat(ingredient.verificationStatus()).isEqualTo("VERIFIED"));
         }
     }
 
