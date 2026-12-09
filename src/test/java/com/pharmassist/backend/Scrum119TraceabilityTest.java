@@ -1,0 +1,87 @@
+package com.pharmassist.backend;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+
+import com.pharmassist.backend.medication.MedicationTraceabilityService;
+import com.pharmassist.backend.medication.MedicationTraceabilityService.SectionCoverage;
+import com.pharmassist.backend.medication.MedicationTraceabilityService.Source;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+@SpringBootTest
+@EnabledIfSystemProperty(named = "scrum119.acceptance", matches = "true")
+class Scrum119TraceabilityTest {
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private MedicationTraceabilityService service;
+
+    @Test
+    void readsTraceabilityForTheImportedScrum119Samples() {
+        var samples = jdbc.query("""
+                SELECT t.sample_id, t.medication_id
+                FROM sample_medication_import t
+                JOIN dataset_version v ON v.dataset_version_id = t.dataset_version_id
+                WHERE v.version_label = 'scrum-119'
+                """, (row, index) -> new Sample(row.getString("sample_id"), row.getLong("medication_id")));
+
+        assertThat(samples).extracting(Sample::id).containsExactlyInAnyOrder(
+                "S01", "S02", "S03", "S04", "S05", "S07", "S08", "S10", "S11",
+                "S13", "S14", "S15", "S16", "S17", "S18", "S19", "S20", "S21", "S22");
+
+        for (Sample sample : samples) {
+            var trace = service.findByMedicationId(sample.medicationId())
+                    .orElseThrow(() -> new AssertionError("Missing medication for " + sample.id()));
+
+            assertThat(trace.sources()).as("%s sources", sample.id()).extracting(Source::documentType)
+                    .containsExactlyInAnyOrder("SMPC_KUB", "PIL_KT");
+            for (Source source : trace.sources()) {
+                assertThat(source.url()).startsWith("https://");
+                assertThat(source.documentVersionDate()).isNotNull();
+                assertThat(source.accessDate()).isNotNull();
+            }
+
+            long primarySource = trace.sources().stream()
+                    .filter(source -> "SMPC_KUB".equals(source.documentType()))
+                    .findFirst().orElseThrow().sourceId();
+            assertThat(trace.ingredients()).as("%s ingredients", sample.id()).isNotEmpty()
+                    .allSatisfy(ingredient -> {
+                        assertThat(ingredient.sourceId()).isEqualTo(primarySource);
+                        assertThat(ingredient.sourceSection()).isNotBlank();
+                    });
+            assertThat(trace.routes()).as("%s routes", sample.id()).isNotEmpty().allSatisfy(route -> {
+                assertThat(route.sourceId()).isEqualTo(primarySource);
+                assertThat(route.sourceSection()).isNotBlank();
+            });
+
+            String pregnancyCoverage = "S01".equals(sample.id()) ? "EXTRACTED_UNVERIFIED" : "NOT_EXTRACTED";
+            assertThat(trace.sections()).as("%s coverage", sample.id())
+                    .extracting(SectionCoverage::section, SectionCoverage::coverageStatus)
+                    .containsExactlyInAnyOrder(
+                            tuple("CONTRAINDICATIONS", "NOT_EXTRACTED"),
+                            tuple("INTERACTIONS", "NOT_EXTRACTED"),
+                            tuple("PREGNANCY_LACTATION", pregnancyCoverage));
+            assertThat(trace.sections()).allSatisfy(section -> {
+                assertThat(section.sourceId()).isEqualTo(primarySource);
+                assertThat(section.sourceSection()).isNotBlank();
+            });
+
+            if (trace.reviews().isEmpty()) {
+                var verification = trace.verification();
+                assertThat(List.of(verification.validationStatus(), verification.nameStatus(),
+                        verification.formStatus(), verification.routeStatus())).doesNotContain("VERIFIED");
+                assertThat(trace.ingredients()).allSatisfy(ingredient ->
+                        assertThat(ingredient.verificationStatus()).isNotEqualTo("VERIFIED"));
+            }
+        }
+    }
+
+    private record Sample(String id, long medicationId) {}
+}
