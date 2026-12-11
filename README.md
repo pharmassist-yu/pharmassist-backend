@@ -20,7 +20,9 @@ Confirm that Java reports version 21 and Docker can reach its engine.
 ## Local database (MySQL 8)
 
 The backend uses a real MySQL 8 database in all environments, including tests.
-For local development, run MySQL in Docker on port **3307**:
+The SCRUM-114 target is **MySQL 8.4 LTS**, validated locally as described under Tests below.
+The existing **MySQL 8.0** development fallback remains supported; do not replace or remove its
+containers, networks, volumes or data. For that existing local setup, run MySQL on port **3307**:
 
 ```sh
 docker run -d --name pharmassist-mysql -e MYSQL_ROOT_PASSWORD='change-root-password' -e MYSQL_DATABASE=pharmassist -e MYSQL_USER=pharmassist -e MYSQL_PASSWORD='change-app-password' -p 127.0.0.1:3307:3306 mysql:8.0
@@ -33,18 +35,41 @@ port 3306 before starting the backend.
 
 ## Environment variables
 
-| Variable | Default | Description |
+| Variable | Local/default profile | Staging profile |
 |---|---|---|
-| `DB_URL` | `jdbc:mysql://localhost:3307/pharmassist` | JDBC URL of the MySQL database |
-| `DB_USERNAME` | `pharmassist` | Database user |
-| `DB_PASSWORD` | *(none, required)* | Database password |
-| `PHARMASSIST_CORS_ALLOWED_ORIGINS` | `http://localhost:8081,http://localhost:19006` | Origins allowed to call `/api/**` |
+| `DB_URL` | `jdbc:mysql://localhost:3307/pharmassist` | Required MySQL JDBC URL; explicit `sslMode=VERIFY_IDENTITY`; no credentials or truststore password in the URL |
+| `DB_USERNAME` | `pharmassist` | Cloud backend: exactly `pharmassist_app`; separate cloud migration process: exactly `pharmassist_migrator`. Other direct staging use accepts 1–32 ASCII account characters |
+| `DB_PASSWORD` | Required | Required, nonblank password from runtime secrets |
+| `PHARMASSIST_CORS_ALLOWED_ORIGINS` | `http://localhost:8081,http://localhost:19006` | Required, comma-separated exact HTTP(S) origins for `/api/**`; wildcards, `null`, paths, userinfo, query strings, fragments and empty entries rejected |
+| `DB_TRUSTSTORE_URL` | Not used by local defaults | Required absolute `file:` URL for the mounted truststore, e.g. `file:/run/secrets/mysql-truststore.p12` |
+| `DB_TRUSTSTORE_PASSWORD` | Not used by local defaults | Required truststore password from runtime secrets |
+| `DB_TRUSTSTORE_TYPE` | Not used by local defaults | `PKCS12` (default and only accepted format) |
+| `PORT` | Ignored; default port remains `8080` | Hosting platform port, used when `SERVER_PORT` is absent |
+| `SERVER_PORT` | Overrides `8080` | Overrides `PORT`; default remains `8080` when both are absent |
+| `SPRING_PROFILES_ACTIVE` | Direct Maven: absent means `default`; explicit `local` or `default` accepted. Docker local target defaults to `local` | Required explicitly as exactly `staging` for the default/cloud Docker target |
+| `SPRING_FLYWAY_ENABLED` | Default automatic migration is retained for isolated local development/tests | Cloud backend requires exactly `false`; migration is performed by the separate one-shot launcher |
 
 For local development, copy `.env.example` to `.env` and set `DB_PASSWORD`.
 Use `cp .env.example .env` on macOS or Linux, or `Copy-Item .env.example .env` in Windows PowerShell.
 Set `DB_PASSWORD` to the application user's password from the Docker command.
-The backend reads `.env` automatically when started from the project root.
+The local/default profile reads `.env` automatically when started from the project root.
+This import is defined once in a conditional document in `application.properties`, activated only
+for `default | local`; separate local/default profile files are not needed.
 `.env` is git-ignored: never commit real passwords. Real environment variables take precedence over `.env`.
+Staging does not import `.env` and requires its variables explicitly at runtime. Missing, blank or
+invalid staging configuration fails before a database connection is opened; error messages identify
+the setting without printing its value. Keep local test databases separate from staging.
+
+Staging HTTP port precedence is `SERVER_PORT` > `PORT` > `8080`. Local/default uses
+`SERVER_PORT` > `8080` and ignores an ambient hosting `PORT`. Use a valid TCP port and publish the
+same container port when overriding it. Ordinary Spring command-line/system-property overrides
+retain their normal higher priority.
+
+Profile names are exact and case-sensitive. Direct Maven startup permits an absent profile
+(local `default`), explicit `local`, explicit `default`, or fully validated `staging`. Unknown,
+explicitly blank and combined profiles are rejected. The cloud Docker target permits exactly
+`staging`; missing, blank, `default`, `local`, `prod`, `Staging` and combined values fail before a
+database connection opens. A local `.env` file cannot silently turn a cloud deployment into local mode.
 
 ## Running
 
@@ -59,6 +84,169 @@ Then check:
 - `GET http://localhost:8080/api/ping` → `{"status":"ok"}`
 - `GET http://localhost:8080/actuator/health` → `{"status":"UP", ...}`
 
+## Docker image
+
+The multi-stage image builds with the Maven Wrapper and Java 21, then runs on a Java 21 JRE as
+unprivileged UID `10001` (local GID `10001`; cloud GID `1000` for Render secret-file access).
+The runtime JAR and its parent directory belong to root and are
+read-only to the application user. The build selects the executable JAR without hard-coding the
+project version. The Dockerfile provides separate `cloud` (default) and `local` targets sharing
+the same runtime permissions. Neither contains database credentials, provider certificates or
+truststores. Supply these at runtime.
+
+Build the default cloud image and the explicit local image from the repository root:
+
+```powershell
+docker build -t pharmassist-backend:scrum114-reviewed .
+docker build --target local -t pharmassist-backend:scrum114-local-reviewed .
+```
+
+The cloud image contains a fixed root-owned marker `/app/.cloud-runtime` with mode `0444` inside
+the root-owned `0555` application directory. UID `10001` cannot change or remove it. The startup
+guard reads this file directly and requires deployment configuration to provide
+`SPRING_PROFILES_ACTIVE=staging` explicitly. Environment variables and JVM properties cannot turn
+that guard off. Normal cloud startup also requires `DB_USERNAME=pharmassist_app` and
+`SPRING_FLYWAY_ENABLED=false`; admin/migrator identities and absent/enabled automatic migration are
+rejected before a connection opens. Only the migration launcher's dedicated non-web context accepts
+`pharmassist_migrator`; changing the web type or an environment flag cannot select that context.
+The separate local image omits the marker and defaults to the `local` profile.
+Use this distinct local target for isolated smoke tests; setting a local profile on the cloud
+image does not enable it. The cloud entrypoint prepares an optional Render secret file before
+executing the same Java command; the local target starts Java directly. Both retain root-owned,
+read-only application files.
+
+This boundary addresses accidental invalid deployment configuration. It does not defend against
+malicious changes to application code, image contents, mounted filesystems or the container entrypoint.
+
+For an isolated local Docker smoke test, create a git-ignored `.env.docker` file with the following
+values, replacing the password with the local test database password:
+
+```properties
+DB_URL=jdbc:mysql://host.docker.internal:3307/pharmassist?sslMode=REQUIRED
+DB_USERNAME=pharmassist
+DB_PASSWORD=<local-test-password>
+PHARMASSIST_CORS_ALLOWED_ORIGINS=http://localhost:8081
+```
+
+Docker Desktop on Windows/macOS provides `host.docker.internal` for reaching host-published MySQL.
+On native Linux, add `--add-host host.docker.internal:host-gateway`; a MySQL port bound only to host
+loopback may still be unreachable from the bridge. Prefer putting both local containers on a
+dedicated Docker network and using `jdbc:mysql://<mysql-container-name>:3306/<test-database>?sslMode=REQUIRED`
+without publishing MySQL to the host. Do not change or delete existing Docker resources to run a test.
+
+The local MySQL image uses a generated certificate. `sslMode=REQUIRED` encrypts the connection
+without authenticating the server and is allowed here only in local/default mode. Staging rejects
+it. Use only isolated synthetic local databases for this smoke test.
+
+Run the container:
+
+```powershell
+docker run --rm --name pharmassist-backend --publish 127.0.0.1:8080:8080 --env-file .env.docker pharmassist-backend:scrum114-local-reviewed
+```
+
+Then verify `http://localhost:8080/api/ping` and `http://localhost:8080/actuator/health`. To use a
+non-default local `SERVER_PORT`, set it in `.env.docker` and publish that container port accordingly.
+The local image ignores `PORT`.
+The image build skips test execution. For full local release verification,
+`scripts/verify-privilege-separation.ps1 -RunMaven` supplies the required disposable test fixture
+and runs Maven Wrapper `clean verify`. Reuse applicable approved evidence for unchanged behavior
+and verify deployment-only changes with focused checks; never run database tests against Azure.
+
+### Staging TLS and runtime truststore
+
+Staging requires `sslMode=VERIFY_IDENTITY` explicitly in `DB_URL`, verifies the certificate chain
+and hostname, and restricts TLS to 1.2/1.3. Missing TLS configuration, `DISABLED`, `PREFERRED`,
+`REQUIRED`, `VERIFY_CA`, conflicting URL/datasource properties and insecure legacy TLS settings
+are rejected before connecting. Do not use a URL containing credentials, a truststore password,
+or per-host connection properties. Connect using the hostname covered by the server certificate.
+Ordinary JDBC tuning remains available in the URL and Hikari datasource properties, including
+`tcpKeepAlive`, `cachePrepStmts` and `prepStmtCacheSize`. The URL must explicitly contain canonical
+`sslMode=VERIFY_IDENTITY`; TLS settings must match the secured policy. Credentials, alternate
+routing, TLS/provider overrides and property transforms that could bypass that policy are rejected.
+Configure trust only with `DB_TRUSTSTORE_*`.
+Ordinary JPA batch/fetch, SQL formatting, ordering and statistics settings remain available.
+Alternate connection, persistence-provider, datasource and pool configuration families are blocked
+so JPA continues to use the shared secured datasource.
+The HikariConfig logger is pinned to `INFO` to prevent debug dumps of truststore credentials.
+
+Truststore validation distinguishes missing files, unreadable files, wrong passwords, invalid
+PKCS12 format and other load failures using safe rule identifiers. Unexpected errors report only
+the validation component and exception type, without raw messages, causes or secret values.
+
+Obtain the provider CA through a trusted channel, verify its fingerprint independently, and import
+only that CA into a dedicated PKCS12 truststore **outside the repository and Docker build context**.
+The JDK `keytool` prompts for its password when `-storepass` is omitted:
+
+```sh
+keytool -importcert -alias mysql-provider-ca -file /secure/provider-ca.pem -keystore /secure/mysql-truststore.p12 -storetype PKCS12
+```
+
+For a Linux host, arrange ownership/read permissions for the container user before mounting:
+
+```sh
+sudo chown 10001:10001 /secure/mysql-truststore.p12
+sudo chmod 0400 /secure/mysql-truststore.p12
+```
+
+Parent directories must permit traversal for the Docker daemon. Mount only the truststore, read-only,
+at `/run/secrets/mysql-truststore.p12`. On Docker Desktop, host ACLs and bind-mount permissions differ;
+verify readability using the image's default UID `10001` before starting the app:
+
+```sh
+docker run --rm --entrypoint sh --mount type=bind,src=/secure/mysql-truststore.p12,dst=/run/secrets/mysql-truststore.p12,readonly pharmassist-backend:scrum114-reviewed -c 'test "$(id -u)" = 10001 && test -r /run/secrets/mysql-truststore.p12 && test ! -w /app/app.jar && test ! -w /app'
+```
+
+Replace `/secure/...` with the absolute host path (e.g. `C:/secure/...` on Windows). Use runtime
+environment injection from a secret manager or a protected environment file outside the repository:
+
+```properties
+DB_URL=jdbc:mysql://<certificate-hostname>:<db-port>/<staging-database>?sslMode=VERIFY_IDENTITY
+DB_USERNAME=pharmassist_app
+DB_PASSWORD=<runtime-secret>
+PHARMASSIST_CORS_ALLOWED_ORIGINS=https://<approved-web-origin>
+DB_TRUSTSTORE_URL=file:/run/secrets/mysql-truststore.p12
+DB_TRUSTSTORE_TYPE=PKCS12
+DB_TRUSTSTORE_PASSWORD=<runtime-secret>
+SPRING_PROFILES_ACTIVE=staging
+SPRING_FLYWAY_ENABLED=false
+```
+
+```sh
+docker run --rm --name pharmassist-staging --publish 127.0.0.1:8080:8080 --env-file /secure/staging.env --mount type=bind,src=/secure/mysql-truststore.p12,dst=/run/secrets/mysql-truststore.p12,readonly pharmassist-backend:scrum114-reviewed
+```
+
+Environment files remain secrets: restrict their host permissions and access to the Docker daemon.
+Never print `docker inspect` environment output or paste startup commands containing secret values.
+Do not COPY certificates, truststores, passwords or private keys into the image. `.dockerignore`
+excludes common certificate/key/truststore formats as a further build-context safeguard.
+
+The historical local validation runs did not connect to or migrate Azure. Phase 3 subsequently
+completed the authorized Azure database setup, as recorded below. Cloud runtime only validates the existing
+schema; apply reviewed migrations first with the separate one-shot launcher, after explicit database,
+user and migration approval. The current Azure decision and earlier read-only TLS evidence are
+recorded below. Preserve the authentication design in [docs/authentication.md](docs/authentication.md),
+including its same-origin hosting
+dependency; staging configuration does not implement authentication.
+
+For an opt-in local check of the built image, run:
+
+```powershell
+powershell -NoProfile -File scripts/verify-staging.ps1 -Image pharmassist-backend:scrum114-reviewed -LocalImage pharmassist-backend:scrum114-local-reviewed
+```
+
+The script creates uniquely named, isolated MySQL/network/volume resources, synthetic CA and server
+certificates, verifies staging endpoints/migrations/TLS and rejects wrong hostname, untrusted CA and
+insecure configuration. Linux Docker volumes make UID `10001` truststore permissions testable even
+on Windows hosts. It removes only its generated resources in `finally`. This proves local behavior;
+it does not verify any cloud service or provider certificate.
+
+Render truststore delivery is prepared below; actual Render mounting and future CA rotation still
+need deployment verification. Separate Flyway connection
+settings within one process remain prohibited: each process uses its own secured datasource. The
+separate one-shot migration process below supports a dedicated migration user. CI/CD, base-image
+digest pinning/build-cache policy and JVM memory optimization remain
+deferred; the existing `-XX:MaxRAMPercentage=75.0` launch option is unchanged.
+
 ## Tests
 
 ```sh
@@ -67,19 +255,217 @@ Then check:
 
 On Windows PowerShell, run `.\mvnw.cmd clean verify`.
 
-The integration tests must run against the **local Docker MySQL 8** database described above
-(`pharmassist-mysql` on port 3307), so it must be running and `DB_PASSWORD` must be set (via `.env`
-or the environment). **Never run the tests against the shared cloud database**: they connect to
-whatever `DB_URL` points to, apply Flyway migrations and write test data.
+Database integration tests apply Flyway migrations and write test data, so they run only against a
+**disposable local Docker MySQL fixture** and never against the shared cloud database. This is
+enforced in code (SCRUM-114 Phase 2.1), not just by convention:
+
+- Every test class that starts a DataSource, Flyway or JPA must be annotated `@IsolatedDatabaseTest`.
+  A Spring test context without the annotation that defines one of these beans fails with
+  `UNGUARDED_CONTEXT` before any bean is created.
+- The annotated contexts pass a fail-closed gate (`TestDatabaseIsolation`) **before** the DataSource,
+  Flyway or Hibernate start. The gate requires `PHARMASSIST_TEST_DB_URL` of the exact form
+  `jdbc:mysql://127.0.0.1:<port>/pharmassist_test_<suffix>?sslMode=VERIFY_IDENTITY`, `DB_URL` equal to
+  it, the `staging` profile, a fixture manifest (`PHARMASSIST_TEST_DB_MANIFEST`) that is at most 24 hours
+  old and bound to `PHARMASSIST_TEST_DB_NONCE`, the URL, the truststore and CA hashes, and a truststore
+  holding exactly one synthetic CA named `PharmAssist isolated test <nonce>`. Only then does it open one
+  read-only probe and compare `@@server_uuid` with `PHARMASSIST_TEST_DB_SERVER_UUID`.
+- Hostnames (including `localhost` and cloud names), remote or other loopback IPs, IPv6, multi-host,
+  `address=`/load-balance URLs, weaker SSL modes, and overrides through alternative datasource, Hikari,
+  Flyway, JNDI, JPA URL or default-schema properties or environment variables are rejected before any
+  connection. There is no "allow cloud tests" switch.
+- After configuration binding, a test-only datasource guard compares the final connection settings
+  with the verified fixture and checks them again before opening a connection. Late dynamic properties
+  cannot redirect URL, credentials, TLS or schema/catalog after the initial probe. Refresh lifecycle
+  regression tests use `DynamicPropertyRegistrar` and assert zero downstream connection attempts.
+
+The fixture is created by `scripts/verify-privilege-separation.ps1 -RunMaven`, which builds a
+disposable MySQL 8.4 container, a test schema and account, a synthetic CA and the manifest, runs
+`mvnw clean verify` and removes everything afterwards. Running `mvnw clean verify` without these
+inputs fails the database tests by design. Configuration and MVC tests do not need a database.
+
+### SCRUM-114: isolated MySQL 8.4 compatibility validation
+
+On **2026-12-08**, compatibility was checked against official local **MySQL 8.4.13** using image
+`mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378`.
+The isolated `pharmassist-mysql84-compat` container, with schema `pharmassist_mysql84_compat`, remains
+available on `127.0.0.1:3308`, with its own network and volumes. The existing MySQL 8.0 resources were
+preserved. Database tests explicitly targeted this new local database with `sslMode=VERIFY_IDENTITY`;
+`.env` defaults were not used to select their target.
+
+| Verification | Observed result |
+|---|---|
+| Maven Wrapper `clean verify` | **202 passed, 0 failures, 0 errors, 0 skipped**: 33 database-dependent tests (25 new schema tests and 8 existing integration/context/health tests), 164 configuration tests, 5 MVC tests |
+| Flyway | V1 and V2 successful and validated; checksums `1238033334` and `270210483`; history/checksums unchanged after database and application restarts |
+| Schema | Primary/foreign keys, unique/CHECK constraints, relationships, synthetic combination/ingredient data, numeric values, Turkish Unicode and date/time fields checked on real MySQL 8.4 |
+| Storage/collations | All 11 application tables use InnoDB and `utf8mb4_unicode_ci`; `unit.code` retains its migration-defined binary collation. Database default is `utf8mb4_0900_ai_ci` |
+| Docker/staging security | **30/30 checks passed**, including TLS identity/CA rejection, profile boundaries, local/staging port behavior and runtime permissions; cloud and local images rebuilt |
+| Additional runtime/preservation checks | **12/12 passed**: database restart persistence, application start/restart, health `UP`, ping `ok`, TLS 1.3, unchanged Flyway history, preserved existing 8.0 resource metadata and preserved seven earlier Azure evidence-file hashes after Maven clean |
+
+The five Azure-reported SQL modes, `lower_case_table_names=1`, `utf8mb4` database charset and
+`utf8mb4_0900_ai_ci` database collation were matched locally. Migration-defined table/column
+collations intentionally override the database default. V1/V2 were not changed. A restart check
+initially used an old ephemeral HTTP port; re-reading Docker's reassigned port resolved the test
+harness failure without an application/database change.
+
+To repeat the isolated runtime/security suite after building the corresponding backend images:
+
+```powershell
+docker build -t pharmassist-backend:scrum114-mysql84 .
+docker build --target local -t pharmassist-backend:scrum114-mysql84-local .
+powershell -NoProfile -File scripts/verify-staging.ps1 -Image pharmassist-backend:scrum114-mysql84 -LocalImage pharmassist-backend:scrum114-mysql84-local -MySqlImage 'mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378'
+```
+
+The script's default `-MySqlImage mysql:8.0` is retained for backward compatibility; MySQL 8.0 was
+not retested in this phase. The retained compatibility environment uses synthetic certificates
+valid for three days; the disposable runtime suite generates its own short-lived certificates.
+These certificates are not Azure provider CAs. Local 8.4.13 is a different patch/build from the earlier Azure
+`8.4.11-azure` observation; these checks cannot reproduce all Azure-managed behavior. Those local
+runs performed no cloud writes, migrations, database/user creation or automated cloud tests.
+Phase 3 later completed database setup; SCRUM-114 remains open pending backend deployment and
+operational acceptance within their separately authorized scope.
+
+### SCRUM-114: database account separation and deployment order
+
+Phase 2.1 introduced separate migration and runtime accounts. The following model includes the
+Phase 2.2 privilege and startup safeguards, first validated locally on disposable MySQL 8.4.13
+resources and then applied and verified on Azure in Phase 3 on 2026-12-11.
+
+| Account | Purpose | Privileges (on the application schema only) |
+|---|---|---|
+| Administrator | Creates the database, users and grants; never used by the application | Provider admin account |
+| `pharmassist_migrator` | One-shot V1/V2 migration and history validation | `SELECT, INSERT, CREATE, INDEX, REFERENCES` on the literal application schema; `UPDATE` only on `flyway_schema_history` for Flyway's locking read; no application-table UPDATE, DELETE, ALTER, DROP, global privileges or `GRANT OPTION`; `REQUIRE SSL`; locked (`ACCOUNT LOCK`) between migrations |
+| `pharmassist_app` | Backend runtime | `SELECT, INSERT, UPDATE, DELETE` on each of the 11 application tables; `SELECT` only on `flyway_schema_history`; no DDL, `DROP`, `GRANT` or user management; `REQUIRE SSL` |
+| `pharmassist_test` | Disposable local test fixture only | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP` on its random `pharmassist_test_<suffix>` schema only; never provisioned on Azure |
+
+The application database is created with an explicit `CHARACTER SET utf8mb4 COLLATE
+utf8mb4_unicode_ci`, matching the collation the migrations set on their tables. The server default
+remains `utf8mb4_0900_ai_ci`, as observed on Azure.
+
+The five schema privileges alone fail with MySQL 1142: the installed Flyway locks history using
+`SELECT ... FOR UPDATE`. MySQL requires SELECT plus UPDATE, DELETE or LOCK TABLES for that query.
+Grant UPDATE only on the history table. For the initial deployment, pregrant `CREATE, UPDATE` on
+that not-yet-existing table (MySQL requires CREATE in such a pregrant); Flyway creates the table,
+and the administrator then revokes the redundant table-level CREATE. Schema-wide UPDATE, DELETE
+and ALTER are unnecessary. See the [MySQL locking-read](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html)
+and [GRANT rules](https://dev.mysql.com/doc/refman/8.4/en/grant.html).
+Escape `_` and `%` in database-level grant patterns; quoting alone does not make them literal.
+The local suite verifies denial on a similarly named schema. Table-level database qualifiers are literal.
+
+**Deployment order.**
+
+1. After authorization, perform read-only Azure preflight: actual version/settings, secured CA/TLS,
+   admin grants and existing schema/history. Azure support for the required account operations must
+   be checked separately; the local Docker result does not establish it. The administrator then
+   creates the schema, both accounts (with `REQUIRE SSL`), the five migrator schema grants and the
+   history-table CREATE/UPDATE pregrant described above.
+2. The migrator runs as a separate one-shot process from the same image, with no HTTP server and no
+   published port:
+   `java -Dloader.main=com.pharmassist.migration.MigrationApplication -cp /app/app.jar org.springframework.boot.loader.launch.PropertiesLauncher`
+   It requires the `staging` profile and the same TLS policy, rejects command-line arguments, keeps
+   Flyway `clean` disabled, validates after migrating and prints `MIGRATION_COMPLETE`.
+3. The administrator revokes the redundant history-table CREATE, verifies migration exit status,
+   V1/V2 history/checksums and exact grants,
+   grants the runtime privileges above and locks the migrator. Verify the lock and a rejected new
+   migrator login before starting runtime. Keep this check outside the app account; do not give the
+   application access to MySQL account-management metadata.
+4. The backend starts with the `pharmassist_app` credentials and `SPRING_FLYWAY_ENABLED=false`.
+   `spring.flyway.user`/`password` overrides remain rejected by the staging policy.
+
+**Ordering safeguard.** With Flyway disabled, the runtime checks the schema before Hibernate and
+the web server start (`RuntimeSchemaReadiness`). It fails with `DATABASE_UNAVAILABLE` if no verified
+TLS connection can be opened, and with `SCHEMA_NOT_READY` if any packaged migration is pending,
+missing, failed, unknown or has a different checksum. In both cases no HTTP port opens. This stops
+a runtime deployed before its migration, or against a stale or tampered schema, from serving traffic.
+
+`scripts/verify-privilege-separation.ps1` repeats this end to end on disposable resources:
+the runtime refuses an empty schema with `SCHEMA_NOT_READY` after an independently successful
+TLS connection; missing, pending, future, failed and checksum-mismatched histories are checked
+separately, with no listening HTTP port. `DATABASE_UNAVAILABLE` has its own connection-failure probe.
+The migration applies V1/V2 with checksums
+`1238033334`/`270210483`; the runtime is healthy and its DML works; DDL, history changes, other
+databases, global and user-management statements are denied; TLS and hostname verification are
+enforced; a restart runs no migration; a locked migrator cannot log in; tampered history is refused.
+With `-RunMaven`, it also runs `mvnw clean verify` through the test gate against a separate disposable
+test schema.
+
+Historical Phase 2.1 results on 2026-12-08: **39/39** script checks; Maven **259 passed, 0 failures, 0 errors, 0
+skipped**. That is the 202 earlier tests (33 database, 164 configuration, 5 MVC) plus 57 new
+isolation-gate tests. Run without fixture inputs, a database test fails with `REQUIRED_INPUT` before
+connecting. The historical `verify-staging.ps1` run on MySQL 8.4 passed 30/30. MySQL 8.0 was not retested.
+
+### SCRUM-114 Phase 2.2: local security regression evidence
+
+The completed privilege-separation run and its fresh Maven reports were produced on **2026-12-08**.
+Documentation and final staging verification resumed on **2026-12-11**; the dates below refer to
+the actual evidence runs, rather than assigning a new date to the earlier results.
+
+| Verification | Observed result on 2026-12-08 |
+|---|---|
+| Maven Wrapper `clean verify` | **302 passed, 0 failures, 0 errors, 0 skipped**: 33 real-database-dependent tests, 183 configuration tests, 81 isolation tests and 5 MVC tests. All 259 earlier tests were retained; **43 new tests** comprise 24 isolation regressions and 19 cloud-boundary checks |
+| Privilege-separation script | **69/69 checks passed** on disposable official MySQL 8.4.13 resources; migration exit status, exact grants/history, TLS requirements and locked-migrator login rejection verified before runtime startup |
+| M1: late datasource overrides | All **81 isolation tests** passed, including 24 additions covering refresh-lifecycle overrides through `DynamicPropertyRegistrar`; rejected overrides make zero downstream connection attempts |
+| M2: migrator privileges | Five schema privileges alone reproduced MySQL **1142** on the history locking read. Adding UPDATE only on `flyway_schema_history` allowed V1/V2 to complete; redundant history CREATE was revoked. Application-table UPDATE/DELETE/ALTER and similarly named schema access remained denied |
+| M3: secret transport | Credential SQL used stdin; **2 actual MySQL process-argument inspections** and generated-log checks found no generated secrets. Generated account passwords exercised quote, backslash and dollar-sign handling |
+| L1: readiness failures | **7 negative scenarios** passed: empty/missing history table, an applied but unresolved migration, pending, future, failed and checksum-mismatched history, plus a separate verified-connection failure. Schema cases returned `SCHEMA_NOT_READY`; connection failure returned `DATABASE_UNAVAILABLE`; no HTTP port started in any case |
+
+The intentionally failed five-grant calibration can leave empty V1 tables; the harness explicitly
+resets only its disposable fixture. A real cloud migration failure must stop for review of partial
+DDL, without automatic retry. The positive runtime and its restart preserved V1/V2 history/checksums.
+Successful database connections authenticated both the certificate chain and hostname with
+`VERIFY_IDENTITY`.
+
+On **2026-12-11**, the final Docker staging run completed with exit code 0 and **32/32 checks passed**
+(`docker-staging-2026-12-11.log`): verified TLS and healthy ping/health endpoints; wrong-hostname
+`CertificateException` and untrusted-CA `CertPathValidatorException` rejection; local `PORT` and
+`SERVER_PORT` behavior; immutable root-owned cloud marker; and absence of source files and secrets
+from the runtime payload. This is separate from the 2026-12-08 privilege/Maven evidence above.
+
+These results establish the tested local preparation. Phase 3 database evidence is recorded
+separately below. Render deployment/CA delivery, actual billing/free-quota eligibility and
+operational acceptance remain unverified. The selected Azure 8.4 / Poland Central / Azure for
+Students baseline and historical provider comparison below remain unchanged.
+
+### SCRUM-114 Phase 3: completed Azure database setup
+
+On **2026-12-11**, authorized provisioning completed on Azure MySQL **8.4.11-azure** in the
+team-reported Poland Central region. Read-only preflight confirmed SQL modes, admin grants,
+an initially absent target schema/accounts, `require_secure_transport=ON`, TLS 1.2/1.3 support
+and `max_connections=171`. The existing verified PKCS12 v2 was reused; the previous truststore
+was preserved. TLS 1.3, its CA chain and the exact server hostname were verified.
+
+`pharmassist_staging` was created with `utf8mb4` / `utf8mb4_unicode_ci`. Both service accounts
+require SSL. The reviewed non-web `MigrationApplication` applied V1/V2 **once**, exited 0 and
+reported `MIGRATION_COMPLETE`; history checksums are **1238033334 / 270210483**. Verification
+confirmed 11 empty application tables, 15 foreign keys and 5 enforced CHECK constraints.
+The temporary history-table CREATE grant was revoked; exact minimum grants were verified.
+The migrator is locked (new login rejected with **3118**). App login/TLS, production schema
+readiness and required DML planning passed; DDL/history-write checks were denied with **1142**
+without changing application data.
+
+This initial migration used the explicitly authorized reviewed artifact from
+`feature/SCRUM-114-initial-staging-environment`; it was not a deployment from `main`.
+Future migrations follow the reviewed `main` release policy below. Do not repeat database/user
+bootstrap or V1/V2 during Render deployment. Phase 3 did not deploy an HTTP backend, run cloud
+automated tests or establish backup/restore, billing, availability or load acceptance.
 
 ## Database migrations (Flyway)
 
 - The schema is managed only by Flyway. Hibernate runs with `ddl-auto=validate` and never changes the schema.
 - Migrations live in `src/main/resources/db/migration` and are named `V<version>__<description>.sql`,
   e.g. `V2__create_core_medication_schema.sql`.
-- Pending migrations run automatically when the application starts. Applied migrations are recorded
-  in the `flyway_schema_history` table.
+- Isolated local/default startup applies pending migrations automatically. Applied migrations are
+  recorded in the `flyway_schema_history` table. Cloud runtime requires automatic migration to be
+  disabled and the separate one-shot migration process to finish first.
 - Never edit a migration that has already been applied; add a new migration instead.
+- Staging explicitly enforces Flyway `clean-disabled=true`; do not enable `clean` on shared data.
+- Within each staging process, Flyway uses that process's secured datasource. A second Flyway
+  connection URL/user/password configuration is rejected so it cannot bypass TLS validation.
+- Local test and staging databases must be separate. Apply only reviewed and approved migrations
+  from reviewed application code to staging through the controlled migration process.
+- A dedicated migration process uses the migrator credentials on its secured datasource; normal
+  cloud runtime uses the app credentials on its own secured datasource. Neither process accepts a
+  second, independently configured Flyway datasource. This account model was verified locally
+  and applied to Azure in Phase 3; subsequent migrations require separate authorization.
 
 ### Core medication schema (SCRUM-109)
 
@@ -103,21 +489,24 @@ normalized strength against its units. These checks depend on multiple rows.
 V2 creates empty tables. Medication import, API endpoints, optional package and synonym tables,
 and the full risk and review schemas are separate work.
 
-## Cloud Database Service Comparison
+## Cloud database decision and historical comparison
 
 > **Database decision vs. Statement of Work (SOW).** The current SOW still names PostgreSQL
 > (Section 9, factor T1; Section 12, "Database and medication data"). The team has since decided to
 > use **MySQL 8**, and this backend is implemented and tested against MySQL 8. The official SOW must
 > be revised separately to reflect this decision. This section only covers MySQL hosting options.
 
-The SOW requires the database to be hosted in the cloud from the beginning, while the API and
-demonstrations initially run locally (Section 7.1). It lists **Render/Aiven** accounts for hosting
-(Section 12), so those two are the primary candidates. The others are alternatives. Local development
-still uses the Docker MySQL described above.
+The current team-approved database provider is **Azure Database for MySQL Flexible Server**, with
+**MySQL 8.4 LTS** as the target. This supersedes the earlier Aiven recommendation. The SoW's
+requirements and API-hosting/authentication decisions remain unchanged; its Render/Aiven and
+PostgreSQL references require separate baseline-document corrections. Local development and
+automated database tests remain isolated from the shared cloud database.
 
-> Checked against the providers' official pages on **2026-11-25**. Prices depend on region, instance
+> **Historical comparison only:** the following provider comparison, regions and SoW matrix record
+> the earlier investigation on **2026-11-25** and are not the current recommendation or current
+> pricing verification. The current Azure decision is in section 3 below. Prices depend on region, instance
 > size, storage, traffic and plan, and change often. Only list or starting prices are shown; no
-> monthly cost for PharmAssist is estimated. "Not verified" means the official pages we read did not
+> monthly cost for PharmAssist was estimated in that investigation. "Not verified" means the official pages we read did not
 > confirm the point; it must be checked before relying on it.
 
 ### 1. Provider comparison
@@ -166,118 +555,200 @@ expire. The actual RPO must be measured in restore tests.
 | Availability ≥ 95% in evaluation (NFR-5.4) | No HA; requires monitoring | No HA, no SLA; requires monitoring | 99.99% SLA listed for Startup on the MySQL pricing page; applicability under Aiven's SLA terms requires validation. HA from Business. Requires monitoring | Not verified; requires monitoring | Not verified; requires monitoring | SLA only with HA; requires monitoring | Not verified; requires monitoring |
 | 50 concurrent users, p95 < 2.5 s (NFR-1.1) | Load test required (smallest plan 0.5 CPU / 512 MB) | Load test required (1 CPU / 1 GB) | Load test required | Load test required | Load test required | Load test required | Load test required (400 connections) |
 
-### 3. Recommendation for PharmAssist
+### 3. Current team decision: Azure MySQL Flexible Server
 
-**Phase 1: prototype and development (now until the first-term prototype)**
+The following deployment settings and portal estimate were provided by the team/user. They were
+not independently read back from the Azure control plane during this local validation phase.
 
-- Use **Aiven for MySQL Developer** ($5/month) as the shared cloud database. Aiven is named in the
-  SOW, the database is fully managed native MySQL 8, and the team can connect to it directly.
-- Developer has **no HA, no SLA and only a single disaster-recovery backup**, so it is suitable only
-  for shared development, not for meeting NFR-5.x. Keep migrations in Flyway so the schema can always
-  be recreated, and keep test data synthetic (NFR-3.7).
-- Render is **not recommended for the database**: it has no managed MySQL, its MySQL disk snapshots
-  are not a safe restore method, and the team would own backups and upgrades. Render can still host
-  the API later, as the SOW plans, connecting to Aiven over TLS.
-- Alternative: Railway Hobby ($5/month + usage), keeping in mind it is a template container, not a
-  fully managed database.
+| Setting | Team-approved/reported value |
+|---|---|
+| Provider and subscription | Azure Database for MySQL Flexible Server; Azure for Students |
+| Target version and region | MySQL 8.4 LTS; Poland Central |
+| Compute | `Standard_B1ms`, 1 vCore, 2 GiB RAM |
+| Storage | 20 GiB, 360 provisioned IOPS; storage auto-growth disabled |
+| Backup/availability | 7-day retention; HA disabled; geo-redundancy disabled |
+| Network/transport | Public endpoint with restricted IP access; TLS with hostname verification (`VERIFY_IDENTITY`) |
+| Encryption | Service-managed encryption |
+| Cost | User-provided estimated monthly list price **18.82 USD**; actual billing and free-quota eligibility **pending verification** |
 
-**Phase 2: acceptance testing and production-like evaluation (Sprints 11–12)**
+The user reported that West US 2 was denied by the subscription's **Allowed resource deployment
+regions** policy and that Poland Central deployment succeeded. Earlier read-only SQL evidence
+recorded `8.4.11-azure`, TLS 1.3 (`TLS_AES_256_GCM_SHA384`), `require_secure_transport=ON`,
+successful hostname verification, `lower_case_table_names=1`, `utf8mb4`, `utf8mb4_0900_ai_ci` and
+SQL modes `ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO`.
+That earlier connection check does not verify billing, restore behavior or every portal setting.
 
-- Move to a plan that provides at least daily automated backups and point-in-time recovery, for
-  example **Aiven Startup** (2-day PITR, 99.99% SLA listed; terms require validation) or **Aiven Business** if HA is required.
-  AWS RDS or Cloud SQL with automated backups enabled are the alternatives. The cost must be agreed
-  by the team before upgrading.
-- Before each release: run a scheduled restore into an isolated environment and record the measured
-  recovery time (≤ 4 h) and data loss (≤ 24 h). Also verify TLS 1.2+ on the actual connection, monitor
-  availability (≥ 95%), and run the 50-user load test.
-- Do not report any of these requirements as met based on provider documentation alone.
-
-Keep all database credentials in environment variables or a secret manager, never in the repository.
+The real local MySQL 8.4.13 compatibility results above support the 8.4 target within their tested
+scope. The separate Phase 3 checks establish the initial Azure schema/account/TLS setup, not
+operational acceptance. Before each
+release, prove backup/restore success, RTO ≤ 4 h, RPO ≤ 24 h, availability ≥ 95% and the 50-user
+performance requirement with measured tests. Retention settings alone do not satisfy these SoW
+requirements. Keep all credentials in runtime secrets, never in the repository.
 
 ### 4. Connecting to the Shared Cloud Database
 
-The backend already reads `DB_URL`, `DB_USERNAME` and `DB_PASSWORD` (see `application.properties`),
-so connecting to the shared database needs **no code change**: each team member only changes their
-own git-ignored `.env` file.
+The staging profile reads the required database, CORS and truststore variables listed above.
+Use runtime environment injection and the read-only truststore mount described under
+**Staging TLS and runtime truststore**. Local `.env` is for isolated local development only.
 
 1. Get the connection details (host, port, database name, user, password, CA certificate if needed)
    from the person who manages the database, via the team's secret manager or another secure,
    one-to-one channel.
-2. Put them in `.env` in the project root (placeholders shown, never commit real values):
+2. Configure the staging runtime (placeholders shown, never commit real values):
 
    ```properties
-   DB_URL=jdbc:mysql://<db-host>:<db-port>/<db-name>?sslMode=REQUIRED
-   DB_USERNAME=<db-user>
+   DB_URL=jdbc:mysql://<certificate-hostname>:<db-port>/<db-name>?sslMode=VERIFY_IDENTITY
+   DB_USERNAME=pharmassist_app
    DB_PASSWORD=<db-password>
+   PHARMASSIST_CORS_ALLOWED_ORIGINS=https://<approved-web-origin>
+   DB_TRUSTSTORE_URL=file:/run/secrets/mysql-truststore.p12
+   DB_TRUSTSTORE_TYPE=PKCS12
+   DB_TRUSTSTORE_PASSWORD=<truststore-password>
+   SPRING_PROFILES_ACTIVE=staging
+   SPRING_FLYWAY_ENABLED=false
    ```
 
-3. Start the backend (`./mvnw spring-boot:run`) and check `GET /actuator/health` returns `UP`.
-   Switching back to the local Docker database only requires restoring the local values in `.env`.
+3. Complete the reviewed migration, grants and migrator-lock checks above. Activate `staging`, mount
+   the CA truststore, start the backend and check `GET /actuator/health`
+   returns `UP`. Use a separate local/default configuration and database for local development.
 
-**TLS.** Spring Boot 4.2.0 uses MySQL Connector/J 26.10.0, which supports the `sslMode` property.
-Its default is `PREFERRED`, which silently falls back to an unencrypted connection if the server
-does not offer TLS, so always set `sslMode` explicitly:
+**TLS.** Staging requires `sslMode=VERIFY_IDENTITY`; it authenticates the server certificate chain
+and hostname and permits only TLS 1.2/1.3. It rejects Connector/J's permissive default and all weaker
+SSL modes, including `REQUIRED` and `VERIFY_CA`. There is no temporary staging fallback while CA
+trust is being configured. Supply the truststore path/type/password through the dedicated
+`DB_TRUSTSTORE_*` variables, never JDBC URL parameters. Use absolute `file:` URLs with forward
+slashes (e.g. `file:///C:/secure/mysql-truststore.p12` for a process running directly on Windows).
 
-- `sslMode=REQUIRED`: the connection must be encrypted, otherwise it fails. The server certificate is
-  **not** verified, so this does not protect against a fake server.
-- `sslMode=VERIFY_CA` / `sslMode=VERIFY_IDENTITY`: also verify the server certificate against a
-  trusted CA (`VERIFY_IDENTITY` additionally checks the host name). If the provider's CA is not in
-  the Java system trust store, import its CA certificate into a trust store and add
-  `trustCertificateKeyStoreUrl=file:<path-to-truststore.p12>&trustCertificateKeyStoreType=PKCS12&trustCertificateKeyStorePassword=<truststore-password>`
-  to `DB_URL`. Aiven requires its project CA certificate for these modes; TiDB Cloud uses Let's
-  Encrypt certificates. `.env` is read as a properties file, so use forward slashes in the path
-  (e.g. `file:///C:/<folder>/truststore.p12` on Windows), because backslashes are treated as escapes.
-- The **trust store password is also a secret**: keep it only in your own `.env` (or the secret
-  manager), never in the README, Git or chat. Do not commit the trust store file either.
-- Connector/J allows only TLS 1.2 and 1.3 by default (`tlsVersions`), matching NFR-3.1.
-- Enforce TLS on the server side as well: RDS `require_secure_transport=ON` (off by default up to
-  MySQL 8.4), Cloud SQL SSL mode `ENCRYPTED_ONLY`. Aiven states that all traffic is TLS-protected,
-  and TiDB Cloud Starter accepts only TLS 1.2/1.3 connections.
+- The **truststore password is also a secret**: inject it only at runtime through a protected
+  environment or secret manager. Never commit the truststore or put its password in logs/chat.
+- Keep server-side secure transport enabled. The earlier Azure read-only check observed
+  `require_secure_transport=ON`; application-side identity verification remains mandatory.
 
-**Recommendation:** use `sslMode=VERIFY_IDENTITY` for the shared database. It **requires** the
-provider's CA certificate to be trusted (Java system trust store or the trust store configured
-above). Until that is set up, `sslMode=REQUIRED` is the minimum: it encrypts the connection but does
-not prove that the client is talking to the real database server.
+The application requires the mounted CA truststore to be readable. Verify the CA fingerprint and
+server hostname before use. The earlier Azure read-only connection passed hostname verification;
+Render application deployment, secret-file delivery and future CA rotation still require separate checks.
 
-**IP allowlist.** Where possible, allow only the team's addresses:
-
-- Aiven: the IP filter is `0.0.0.0/0` (open to all) by default; replace it with the team's IP ranges.
-- Cloud SQL: public-IP clients must be added as authorized networks (IPv4 CIDR), or connect through
-  the Cloud SQL Auth Proxy.
-- RDS: enable public access and allow the team's IPs in the VPC security group on the instance's
-  database port (3306 by default for MySQL, but it can be set differently when the instance is
-  configured).
-- TiDB Cloud Starter: all IPs are allowed by default; firewall rules can restrict this (max 200).
-- Railway: public access is a TCP proxy; IP allowlisting not verified.
-- Render: a MySQL private service is **not reachable from developers' machines** (private services
-  have no public internet access), so it is **not a direct option for the team's shared database**.
-  Only other Render services in the same region can connect to it.
-
-Team members with changing home IPs may need their address updated in the allowlist.
+**IP allowlist.** The team-reported Azure configuration uses a public endpoint restricted to
+approved IP addresses. Keep this restriction in place; this phase does not change firewall rules.
+Any later address updates require the database owner's separately authorized deployment process.
 
 **Rules for the shared database.**
 
-- Never put real connection details in GitHub, the README, issues, pull requests or group chats.
-  Share them only through a secret manager or a secure channel with authorized members, and rotate
-  the password if it is exposed.
-- When the backend starts, Flyway applies pending migrations to the database it connects to. Only
-  start it against the shared database from code whose migrations are already merged to `main`.
-- Run `./mvnw clean verify` against the local Docker database, not the shared one.
+- Never put credential values, encoded truststores or private connection bundles in GitHub,
+  issues, pull requests or group chats. Non-secret host/database/account identifiers may be
+  documented. Share credentials through the team's secret manager or a secure channel and rotate
+  an exposed password.
+- Automatic startup migration is the isolated local/default behavior. Against the shared database,
+  run only reviewed migrations merged to `main`, through the one-shot migrator and the deployment
+  order above. The cloud backend requires the application account and `SPRING_FLYWAY_ENABLED=false`.
+- `./mvnw clean verify` runs only against the disposable local fixture; the test gate rejects the
+  shared database.
 
-### 5. Sprint 5 next steps
+### 5. Render Free deployment preparation (Phase 4)
 
-1. The team agrees on the provider and plan (recommended: Aiven for MySQL Developer) and one member
-   creates the shared database.
-2. The database owner shares the connection details through a secret manager or a secure channel,
-   and restricts access with the IP allowlist.
-3. Each team member connects with their own `.env`, confirms `/actuator/health` is `UP` and confirms
-   the connection uses TLS:
-   - Preferred: `sslMode=VERIFY_IDENTITY` (the provider's CA trust chain must be configured).
-   - Minimum until the CA is configured: `sslMode=REQUIRED`.
-4. Plan and run the SOW checks: TLS 1.2+ verification, backup and restore test (measured RTO/RPO),
-   and the 50-concurrent-user load test. Record the results; do not mark them as met before testing.
+Preparation only: no Render service has been created or deployed. Azure schema, accounts,
+minimum grants, migration and migrator lock are already complete; Render runs only the backend.
+Deploy a specific reviewed `main` commit that includes the prepared feature-branch changes
+after review and merge.
 
-### Sources (official provider pages)
+| Render field | Exact setting |
+|---|---|
+| Service type / language | **Web Service / Docker** |
+| Name | `pharmassist-staging` (subject to availability) |
+| Region | **Frankfurt**; Azure remains in Poland Central |
+| Instance type | **Free**; no disk, database, paid job or dedicated IP |
+| Repository / branch | `pharmassist-yu/pharmassist-backend` / `main`, after the reviewed changes are merged |
+| Root Directory | Leave blank (repository root) |
+| Dockerfile Path / Docker Build Context | `./Dockerfile` / `.` |
+| Docker Command / pre-deploy command | Leave blank; use the default cloud entrypoint, no migration command |
+| Health Check Path | `/actuator/health` |
+| Auto-Deploy | **Off**; deploy the reviewed commit manually |
+
+Set these runtime variables in Render's **Environment** page. Secret placeholders below mean
+existing Phase 3 values from the password manager, not new passwords:
+
+```properties
+SPRING_PROFILES_ACTIVE=staging
+SPRING_FLYWAY_ENABLED=false
+DB_URL=jdbc:mysql://pharmassist-stg-mysql.mysql.database.azure.com:3306/pharmassist_staging?sslMode=VERIFY_IDENTITY
+DB_USERNAME=pharmassist_app
+DB_PASSWORD=<existing-app-password>
+DB_TRUSTSTORE_TYPE=PKCS12
+DB_TRUSTSTORE_PASSWORD=<existing-PKCS12-v2-password>
+PHARMASSIST_CORS_ALLOWED_ORIGINS=https://pharmassist.invalid
+SERVER_ADDRESS=0.0.0.0
+```
+
+Render supplies `PORT` (default **10000**); leave `SERVER_PORT` unset so Spring uses it.
+Leave `DB_TRUSTSTORE_URL` unset: the cloud entrypoint exports the decoded file's absolute `file:`
+URL before Java starts. Do not configure admin/migrator credentials, Flyway overrides or secret
+Docker build arguments. Render makes environment values available as build arguments, but this
+Dockerfile neither declares nor consumes secret arguments. See [Docker deployment](https://render.com/docs/docker),
+[port binding](https://render.com/docs/web-services#port-binding) and [health checks](https://render.com/docs/health-checks).
+
+The temporary CORS origin `https://pharmassist.invalid` uses a reserved, non-resolving domain;
+no wildcard is enabled. No frontend origin is approved yet and frontend deployment is outside
+SCRUM-114. Replace this value with exact approved origin(s) before frontend integration. It does
+not block backend deployment, requests without an Origin header, `/api/ping` or health checks.
+CORS is not authentication; the existing same-origin authentication design remains unchanged.
+
+**PKCS12 secret delivery.** Use the existing Phase 3 `azure-mysql-truststore-v2.p12`, containing
+the two verified public root CAs and no private keys. Its SHA-256 is
+`3A2E082C3871339F4914E22B551B57BC0E5036A2CDE7B40A0319C0707D26011A`.
+Keep the original and the encoded delivery file outside the repository in the protected evidence
+directory. The prepared `render-preparation/mysql-truststore.p12.b64` is a base64 transport of
+those exact bytes; base64 is not encryption. Do not print its contents or commit it.
+
+In Render **Environment → Secret Files**, add a file named exactly **`mysql-truststore.p12.b64`**
+and supply the prepared file's contents through the secret editor. Supply its existing password
+separately as `DB_TRUSTSTORE_PASSWORD`. Secret Files are plaintext, so the binary PKCS12 must be
+encoded for delivery; Render exposes it at `/etc/secrets/mysql-truststore.p12.b64`.
+The cloud process keeps UID **10001** and uses GID **1000**, as required for Render secret-file
+readability. At each startup, it decodes into a fresh `/tmp/pharmassist-truststore.*` directory
+(0700), sets the PKCS12 to 0400 and exports its URL before executing Java as PID 1. Malformed,
+empty or unreadable delivery fails closed. Supplying both the encoded file and an explicit
+`DB_TRUSTSTORE_URL` is rejected. Existing direct read-only PKCS12 mounts remain supported when
+the encoded file is absent. The Java guard still validates the PKCS12, password and TLS policy.
+See [secret files](https://render.com/docs/configure-environment-variables#secret-files) and
+[Docker runtime permissions](https://render.com/docs/docker-secrets#accessing-secret-files-at-runtime).
+
+Render also places secret files in the build context. `.dockerignore` excludes the encoded file,
+certificate/key/truststore formats and secret directories; `.gitignore` excludes them from Git.
+The Dockerfile copies only declared build inputs and the cloud script; credentials and CA material
+are not copied into image layers. Do not add build-time decoding or `COPY . .`.
+
+**Deployment checks still pending.** Obtain the service's actual outbound ranges from Render
+**Connect → Outbound** and have the database owner verify they are already allowed under the
+existing restricted Azure policy. Local Phase 3 connectivity does not prove Render egress access.
+This preparation makes no firewall changes or Azure mutations. Then deploy the reviewed commit
+and check public HTTPS `/api/ping` (`status=ok`) and `/actuator/health` (`status=UP`), plus successful
+startup schema validation with Flyway disabled. Never run cloud automated database tests or
+repeat the initial migration. See [outbound IPs](https://render.com/docs/outbound-ip-addresses).
+
+Render Free currently provides **0.1 CPU / 512 MB RAM**, idles after 15 minutes and has an ephemeral
+filesystem; persistent disks, one-off jobs and shell access are unavailable. Runtime decoding
+therefore repeats on every fresh start and needs no persistent disk. Java 21, the non-root image,
+port binding and health path are compatible in configuration; actual cold-start time, total memory
+and Render health remain deployment checks. The existing `MaxRAMPercentage=75.0` is unchanged;
+JVM tuning remains deferred. See [compute plans](https://render.com/docs/compute-plans) and
+[Free limitations](https://render.com/docs/free).
+
+**Phase 4 focused verification (2026-12-11).** The cloud image rebuilt using the existing
+Maven/JAR cache. All **11** synthetic delivery/startup cases passed (decode bytes, UID/GID,
+0700/0400 permissions, Render-style group-readable mount, invalid/empty/unreadable/conflicting
+inputs, direct-mount compatibility and argument forwarding). Network-disabled container checks
+confirmed missing-profile rejection before datasource startup and the exact three-file `/app`
+payload. Java 21 under a 512 MiB / 0.1 CPU limit reported a 371.25 MiB estimated maximum heap
+with the unchanged 75% option; this does not measure total application memory or cold-start time.
+Actual readonly BuildKit context checks passed **42/42**; Git exclusion checks passed **44/44**.
+Changed script syntax, LF/shebang, draw.io XML and `git diff --check` passed. Existing local
+regression and Phase 3 Azure evidence were reused; no cloud connection or mutation was made.
+
+Actual Azure billing/Students quota and measured restore, RTO/RPO, availability and 50-user load
+acceptance remain open. CI/CD, base-image digest/cache optimization and future CA rotation remain
+deferred. Preparation does not mark SCRUM-114 operational acceptance complete.
+
+### Sources for the historical comparison (official provider pages)
 
 - Render – Deploy MySQL: <https://render.com/docs/deploy-mysql>
 - Render – Databases: <https://render.com/docs/databases>

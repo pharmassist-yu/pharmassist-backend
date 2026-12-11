@@ -36,7 +36,35 @@ target/
 # Environment variables and secrets
 .env
 .env.*
+*.[eE][nN][vV]
+.[eE][nN][vV][rR][cC]
 !.env.example
+
+# Runtime certificates, private keys, truststores and encoded secret-file transport.
+*.[pP][eE][mM]
+*.[cC][rR][tT]
+*.[cC][eE][rR]
+*.[dD][eE][rR]
+*.[kK][eE][yY]
+*.[pP]12
+*.[pP][fF][xX]
+*.[jJ][kK][sS]
+*.[jJ][cC][eE][kK][sS]
+*.[pP][kK][cC][sS]12
+*.[kK][eE][yY][sS][tT][oO][rR][eE]
+*.[tT][rR][uU][sS][tT][sS][tT][oO][rR][eE]
+*.[bB]64
+secrets/
+.secrets/
+credentials/
+.credentials/
+certificates/
+truststores/
+id_rsa*
+id_ed25519*
+.aws/
+.my.cnf
+.mylogin.cnf
 
 # OS files
 .DS_Store

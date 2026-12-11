@@ -6,19 +6,19 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.util.List;
 import javax.sql.DataSource;
+import com.pharmassist.backend.testsupport.IsolatedDatabaseTest;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationState;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Integration test against the real MySQL database configured via DB_URL / DB_USERNAME / DB_PASSWORD.
  */
-@SpringBootTest
+@IsolatedDatabaseTest
 class DatabaseMigrationTest {
 
 	@Autowired
