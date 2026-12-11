@@ -240,8 +240,8 @@ insecure configuration. Linux Docker volumes make UID `10001` truststore permiss
 on Windows hosts. It removes only its generated resources in `finally`. This proves local behavior;
 it does not verify any cloud service or provider certificate.
 
-Render truststore delivery is prepared below; actual Render mounting and future CA rotation still
-need deployment verification. Separate Flyway connection
+Render runtime truststore delivery is now in use on the live staging deployment recorded below;
+future CA rotation still needs its own verification. Separate Flyway connection
 settings within one process remain prohibited: each process uses its own secured datasource. The
 separate one-shot migration process below supports a dedicated migration user. CI/CD, base-image
 digest pinning/build-cache policy and JVM memory optimization remain
@@ -321,8 +321,8 @@ valid for three days; the disposable runtime suite generates its own short-lived
 These certificates are not Azure provider CAs. Local 8.4.13 is a different patch/build from the earlier Azure
 `8.4.11-azure` observation; these checks cannot reproduce all Azure-managed behavior. Those local
 runs performed no cloud writes, migrations, database/user creation or automated cloud tests.
-Phase 3 later completed database setup; SCRUM-114 remains open pending backend deployment and
-operational acceptance within their separately authorized scope.
+Phase 3 later completed database setup and the backend is now live on Render. Initial staging
+deployment evidence and the remaining operational acceptance criteria are recorded below.
 
 ### SCRUM-114: database account separation and deployment order
 
@@ -420,10 +420,11 @@ On **2026-12-11**, the final Docker staging run completed with exit code 0 and *
 `SERVER_PORT` behavior; immutable root-owned cloud marker; and absence of source files and secrets
 from the runtime payload. This is separate from the 2026-12-08 privilege/Maven evidence above.
 
-These results establish the tested local preparation. Phase 3 database evidence is recorded
-separately below. Render deployment/CA delivery, actual billing/free-quota eligibility and
-operational acceptance remain unverified. The selected Azure 8.4 / Poland Central / Azure for
-Students baseline and historical provider comparison below remain unchanged.
+These results establish the tested local preparation. Phase 3 database evidence and the later
+live Render deployment are recorded separately below. Actual billing/free-quota eligibility,
+remaining Azure credit, spending-limit configuration and measured operational acceptance remain
+unverified. The selected Azure 8.4 / Poland Central / Azure for Students baseline and historical
+provider comparison below remain unchanged.
 
 ### SCRUM-114 Phase 3: completed Azure database setup
 
@@ -569,7 +570,7 @@ not independently read back from the Azure control plane during this local valid
 | Backup/availability | 7-day retention; HA disabled; geo-redundancy disabled |
 | Network/transport | Public endpoint with restricted IP access; TLS with hostname verification (`VERIFY_IDENTITY`) |
 | Encryption | Service-managed encryption |
-| Cost | User-provided estimated monthly list price **18.82 USD**; actual billing and free-quota eligibility **pending verification** |
+| Cost | Earlier user-provided monthly list-price estimate **18.82 USD**; current user-reported Azure charges display **0**. Remaining credit, spending limit, actual billing and free-quota eligibility remain unverified |
 
 The user reported that West US 2 was denied by the subscription's **Allowed resource deployment
 regions** policy and that Poland Central deployment succeeded. Earlier read-only SQL evidence
@@ -625,8 +626,9 @@ slashes (e.g. `file:///C:/secure/mysql-truststore.p12` for a process running dir
   `require_secure_transport=ON`; application-side identity verification remains mandatory.
 
 The application requires the mounted CA truststore to be readable. Verify the CA fingerprint and
-server hostname before use. The earlier Azure read-only connection passed hostname verification;
-Render application deployment, secret-file delivery and future CA rotation still require separate checks.
+server hostname before use. Phase 3 verified Azure hostname/CA validation; the reviewed backend
+is now live on Render with runtime secret-file delivery. Future CA rotation needs separate checks;
+the documentation HTTP verification does not repeat the Azure TLS/account probes.
 
 **IP allowlist.** The team-reported Azure configuration uses a public endpoint restricted to
 approved IP addresses. Keep this restriction in place; this phase does not change firewall rules.
@@ -644,25 +646,45 @@ Any later address updates require the database owner's separately authorized dep
 - `./mvnw clean verify` runs only against the disposable local fixture; the test gate rejects the
   shared database.
 
-### 5. Render Free deployment preparation (Phase 4)
+### 5. Live Render Free staging deployment (Phase 4)
 
-Preparation only: no Render service has been created or deployed. Azure schema, accounts,
-minimum grants, migration and migrator lock are already complete; Render runs only the backend.
-Deploy a specific reviewed `main` commit that includes the prepared feature-branch changes
-after review and merge.
+The backend is live at **https://pharmassist-backend-staging.onrender.com** on Render Free in
+Frankfurt, using Azure MySQL **8.4.11** in Poland Central. The operator reports live commit
+**`613e1441c7d20598dc8c16bb60b11abf3ddd7d86`** from
+`feature/SCRUM-114-initial-staging-environment`. This is the initial feature-branch deployment;
+it has not been merged into `main`. Future releases follow the reviewed `main` policy after merge.
+Azure schema, service accounts, minimum grants, V1/V2 migration and migrator lock were completed
+in Phase 3; do not repeat bootstrap or the initial migration during backend deployment.
+
+**Live verification (2026-12-11).** Independent read-only HTTPS GETs returned:
+
+| Endpoint | HTTP status | JSON status | Observation |
+|---|---|---|---|
+| [`/api/ping`](https://pharmassist-backend-staging.onrender.com/api/ping) | **200** | `ok` | Status-code check at 16:49:46 UTC |
+| [`/actuator/health`](https://pharmassist-backend-staging.onrender.com/actuator/health) | **200** | `UP` | Status-code check at 16:49:46 UTC; body confirmed in a follow-up GET |
+
+Only the public HTTP results were independently checked in this documentation pass. The live
+commit, regions, outbound ranges, cost displays and dashboard limitations below are deployment
+facts supplied by the operator; no cloud control-plane changes or Azure probes were performed.
+These point-in-time results establish endpoint reachability/readiness, not sustained performance
+or availability. Phase 3 and approved local evidence are reused rather than rerun.
+
+**Setup and redeployment instructions.** Use the existing staging service and these settings;
+do not create a duplicate database or rerun V1/V2. Select the recorded commit for reproducing this
+initial deployment; move future releases to a reviewed `main` commit only after merge.
 
 | Render field | Exact setting |
 |---|---|
 | Service type / language | **Web Service / Docker** |
-| Name | `pharmassist-staging` (subject to availability) |
+| Service / public hostname | `pharmassist-backend-staging.onrender.com` (existing live service) |
 | Region | **Frankfurt**; Azure remains in Poland Central |
 | Instance type | **Free**; no disk, database, paid job or dedicated IP |
-| Repository / branch | `pharmassist-yu/pharmassist-backend` / `main`, after the reviewed changes are merged |
+| Repository / deployed revision | `pharmassist-yu/pharmassist-backend`; initial feature-branch commit `613e1441c7d20598dc8c16bb60b11abf3ddd7d86`; future releases use reviewed `main` after merge |
 | Root Directory | Leave blank (repository root) |
 | Dockerfile Path / Docker Build Context | `./Dockerfile` / `.` |
 | Docker Command / pre-deploy command | Leave blank; use the default cloud entrypoint, no migration command |
 | Health Check Path | `/actuator/health` |
-| Auto-Deploy | **Off**; deploy the reviewed commit manually |
+| Auto-Deploy | Keep **Off** for controlled manual releases; recheck before each deployment |
 
 Set these runtime variables in Render's **Environment** page. Secret placeholders below mean
 existing Phase 3 values from the password manager, not new passwords:
@@ -717,20 +739,21 @@ certificate/key/truststore formats and secret directories; `.gitignore` excludes
 The Dockerfile copies only declared build inputs and the cloud script; credentials and CA material
 are not copied into image layers. Do not add build-time decoding or `COPY . .`.
 
-**Deployment checks still pending.** Obtain the service's actual outbound ranges from Render
-**Connect → Outbound** and have the database owner verify they are already allowed under the
-existing restricted Azure policy. Local Phase 3 connectivity does not prove Render egress access.
-This preparation makes no firewall changes or Azure mutations. Then deploy the reviewed commit
-and check public HTTPS `/api/ping` (`status=ok`) and `/actuator/health` (`status=UP`), plus successful
-startup schema validation with Flyway disabled. Never run cloud automated database tests or
-repeat the initial migration. See [outbound IPs](https://render.com/docs/outbound-ip-addresses).
+**Network and startup checks.** The operator-provided Render outbound CIDRs are
+**`74.220.51.0/24`** and **`74.220.59.0/24`**. Retain the restricted Azure IP policy. Before any
+future address change, compare Render **Connect → Outbound** with the database owner's approved
+allowlist; do not broaden access to all IPs. No firewall or allowlist changes were made during
+this documentation pass. After a later deployment, recheck the selected revision, startup schema
+validation with Flyway disabled and public HTTPS ping/health. Never run cloud automated database
+tests or repeat the initial migration. See [outbound IPs](https://render.com/docs/outbound-ip-addresses).
 
 Render Free currently provides **0.1 CPU / 512 MB RAM**, idles after 15 minutes and has an ephemeral
 filesystem; persistent disks, one-off jobs and shell access are unavailable. Runtime decoding
-therefore repeats on every fresh start and needs no persistent disk. Java 21, the non-root image,
-port binding and health path are compatible in configuration; actual cold-start time, total memory
-and Render health remain deployment checks. The existing `MaxRAMPercentage=75.0` is unchanged;
-JVM tuning remains deferred. See [compute plans](https://render.com/docs/compute-plans) and
+therefore repeats on every fresh start and needs no persistent disk. The current Free deployment
+does not expose CPU/RAM metrics (operator-reported); actual application CPU/RAM usage, headroom
+and cold-start duration have not been measured. Missing metrics are not zero usage and the local
+heap estimate below is not a production measurement. The existing `MaxRAMPercentage=75.0` is
+unchanged; JVM tuning remains deferred. See [compute plans](https://render.com/docs/compute-plans) and
 [Free limitations](https://render.com/docs/free).
 
 **Phase 4 focused verification (2026-12-11).** The cloud image rebuilt using the existing
@@ -744,9 +767,32 @@ Actual readonly BuildKit context checks passed **42/42**; Git exclusion checks p
 Changed script syntax, LF/shebang, draw.io XML and `git diff --check` passed. Existing local
 regression and Phase 3 Azure evidence were reused; no cloud connection or mutation was made.
 
-Actual Azure billing/Students quota and measured restore, RTO/RPO, availability and 50-user load
-acceptance remain open. CI/CD, base-image digest/cache optimization and future CA rotation remain
-deferred. Preparation does not mark SCRUM-114 operational acceptance complete.
+**Cost observations and limits.** At the operator's current review, displayed Azure charges are
+**0** (currency not specified) and Render displays **$0**. These are reported dashboard snapshots,
+not independently audited billing, remaining Azure credit or a guarantee of future cost. The Azure
+remaining credit and spending limit have **not** been verified; Azure for Students eligibility,
+quota consumption and unbilled usage remain unverified. No paid resources or plan changes were
+introduced in this documentation pass.
+
+**Acceptance criteria status.** The initial database/backend staging setup and live smoke checks
+have evidence; the broader operational criteria retain their own status:
+
+| Criterion | Status / evidence |
+|---|---|
+| Deployment platform and regions | **Recorded:** Azure MySQL 8.4.11 / Poland Central; Render Free / Frankfurt |
+| Initial schema, verified TLS and account separation | **Passed in Phase 3:** V1/V2 once, exact minimum grants, `REQUIRE SSL`, app identity and locked migrator; evidence reused |
+| Secure runtime configuration | **Implemented:** explicit staging, `pharmassist_app`, `VERIFY_IDENTITY`, Flyway disabled and runtime PKCS12; deployed revision recorded above |
+| Public backend ping and health | **Passed:** independent HTTPS GETs, HTTP 200 with `ok` / `UP` on 2026-12-11 |
+| Frontend integration | **Pending, outside SCRUM-114 frontend scope:** retain temporary restrictive CORS; configure approved origins before integration. Does not block backend smoke verification |
+| Displayed cost | **Reported:** Azure 0 / Render $0; remaining Azure credit, spending limit and billing/quota validation **pending** |
+| Runtime CPU/RAM and cold-start measurements | **Unverified:** Free metrics unavailable; local heap estimate is not live usage |
+| Backups at least every 24 h / 100% successful scheduled restores, tested each release (NFR-5.1/5.2) | **Pending measured evidence:** retention settings alone are insufficient |
+| RTO ≤ 4 h / RPO ≤ 24 h (NFR-5.3) | **Pending measured recovery evidence** |
+| Availability ≥ 95% during evaluation (NFR-5.4) | **Pending monitoring evidence:** two HTTP checks do not establish uptime |
+| 50 concurrent users, p95 < 2.5 s (NFR-1.1) | **Pending authorized load measurement:** not inferred from smoke latency or resource quota |
+
+CI/CD, base-image digest/cache optimization, JVM tuning and future CA rotation remain deferred.
+Successful initial staging deployment does not by itself complete all SoW operational acceptance.
 
 ### Sources for the historical comparison (official provider pages)
 
