@@ -2,7 +2,7 @@
 
 The opt-in test reads the 20 SCRUM-119 products and their documented reviews from
 local MySQL. Use a fresh local database to reproduce the test. Run Flyway through
-V4, including the V2.1 import tracking migration.
+V5, including the V2.1 import tracking migration.
 
 1. Get the 20 JSON files from [SCRUM-119](https://github.com/pharmassist-yu/pharmassist-data/pull/8).
 2. Use the SCRUM-111 importer from the data repository with the dataset version
@@ -81,3 +81,21 @@ run the following PowerShell command.
 
 On local MySQL 8.0.46 the test passed for all 20 samples, including their source
 documents, 60 section coverage entries, and field review history.
+
+## How reviews support verified statuses
+
+The service reports a stored verified status only when the latest validation record
+in the product's dataset version that lists the item in `checked_fields` is
+`APPROVED`. A later `REJECTED` or `NEEDS_CORRECTION` record supersedes an earlier
+approval. Without that support the service reports:
+
+| Stored status | Key in `checked_fields` | Reported without approval |
+| --- | --- | --- |
+| Record `VERIFIED` | `record` | `IN_REVIEW` |
+| Name, form, route `VERIFIED` | `product_name`, `pharmaceutical_form`, `routes` | `UNVERIFIED` |
+| Ingredient `VERIFIED` | `active_ingredients` | `UNVERIFIED` |
+| Section `EXTRACTED_VERIFIED` | section name, for example `INTERACTIONS` | `EXTRACTED_UNVERIFIED` |
+| Section `NONE_DOCUMENTED` | section name, for example `CONTRAINDICATIONS` | `NOT_EXTRACTED` |
+
+V5 adds a composite foreign key so that a validation record can only use the
+dataset version of the product it reviews.

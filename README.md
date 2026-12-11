@@ -103,6 +103,22 @@ normalized strength against its units. These checks depend on multiple rows.
 V2 creates empty tables. Medication import, API endpoints, optional package and synonym tables,
 and the full risk and review schemas are separate work.
 
+### Source traceability and verification (SCRUM-110, SCRUM-111)
+
+- V2.1 adds `sample_medication_import`, which the sample importer in the data repository uses to
+  track each imported sample per dataset version.
+- V3 adds `medication_section_coverage` (P-12a Section 3.12). Its status separates a section that
+  was not processed (`NOT_EXTRACTED`) from a section that was read and states nothing relevant
+  (`NONE_DOCUMENTED`).
+- V4 adds `validation_record` (P-12a Section 3.13), the documented review history.
+- V5 ties each validation record to the dataset version of the product it reviews.
+
+New products default to `DRAFT` and their fields to `UNVERIFIED`. `MedicationTraceabilityService`
+returns a product's source documents, field and section statuses, and review history. A stored
+verified status is returned only when the latest matching review is `APPROVED`. See
+[docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md) for the review keys and the
+SCRUM-119 acceptance test.
+
 ## Cloud Database Service Comparison
 
 > **Database decision vs. Statement of Work (SOW).** The current SOW still names PostgreSQL

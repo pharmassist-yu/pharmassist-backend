@@ -38,8 +38,9 @@ public class MedicationTraceabilityService {
                             verifiedField(stored.formStatus(), medicationId, product.datasetVersionId(), "pharmaceutical_form"),
                             verifiedField(stored.routeStatus(), medicationId, product.datasetVersionId(), "routes"),
                             "VERIFIED".equals(stored.validationStatus()) ? approvedDate : stored.lastReviewDate());
-                    return new Traceability(effective, sources(medicationId), ingredients(medicationId),
-                            routes(medicationId), sections(medicationId), history);
+                    return new Traceability(effective, sources(medicationId),
+                            ingredients(medicationId, product.datasetVersionId()), routes(medicationId),
+                            sections(medicationId, product.datasetVersionId()), history);
                 });
     }
 
@@ -87,14 +88,19 @@ public class MedicationTraceabilityService {
                 row.getObject("last_review_date", LocalDate.class)), medicationId);
     }
 
-    private List<IngredientVerification> ingredients(long medicationId) {
+    // Reviews are looked up in the product's dataset version, the version V5 ties them to.
+    private List<IngredientVerification> ingredients(long medicationId, long datasetVersionId) {
         return jdbc.query("""
-                SELECT ingredient_id, verification_status, source_id, source_section, dataset_version_id
+                SELECT ingredient_id, verification_status, source_id, source_section
                 FROM medication_active_ingredient WHERE medication_id = ? ORDER BY ingredient_id
                 """, (row, index) -> new IngredientVerification(
-                row.getLong("ingredient_id"), verifiedField(row.getString("verification_status"), medicationId,
-                        row.getLong("dataset_version_id"), "active_ingredients"),
-                row.getLong("source_id"), row.getString("source_section")), medicationId);
+                row.getLong("ingredient_id"), row.getString("verification_status"),
+                row.getLong("source_id"), row.getString("source_section")), medicationId)
+                .stream().map(ingredient -> new IngredientVerification(ingredient.ingredientId(),
+                        verifiedField(ingredient.verificationStatus(), medicationId, datasetVersionId,
+                                "active_ingredients"),
+                        ingredient.sourceId(), ingredient.sourceSection()))
+                .toList();
     }
 
     private List<RouteSource> routes(long medicationId) {
@@ -106,13 +112,32 @@ public class MedicationTraceabilityService {
                 row.getString("source_section")), medicationId);
     }
 
-    private List<SectionCoverage> sections(long medicationId) {
+    private List<SectionCoverage> sections(long medicationId, long datasetVersionId) {
         return jdbc.query("""
                 SELECT section, coverage_status, source_id, source_section
                 FROM medication_section_coverage WHERE medication_id = ? ORDER BY section
                 """, (row, index) -> new SectionCoverage(
                 row.getString("section"), row.getString("coverage_status"),
-                row.getLong("source_id"), row.getString("source_section")), medicationId);
+                row.getLong("source_id"), row.getString("source_section")), medicationId)
+                .stream().map(section -> new SectionCoverage(section.section(),
+                        documentedCoverage(section, medicationId, datasetVersionId),
+                        section.sourceId(), section.sourceSection()))
+                .toList();
+    }
+
+    /*
+     * EXTRACTED_VERIFIED and NONE_DOCUMENTED are claims about a reviewed source section.
+     * They stand only when the latest validation record that lists the section name in
+     * checked_fields (for example "INTERACTIONS") is APPROVED. Otherwise the extracted
+     * text is reported as unverified, and an unconfirmed absence as not extracted.
+     */
+    private String documentedCoverage(SectionCoverage section, long medicationId, long datasetVersionId) {
+        String status = section.coverageStatus();
+        boolean needsReview = "EXTRACTED_VERIFIED".equals(status) || "NONE_DOCUMENTED".equals(status);
+        if (!needsReview || approvedDate(medicationId, datasetVersionId, section.section()) != null) {
+            return status;
+        }
+        return "EXTRACTED_VERIFIED".equals(status) ? "EXTRACTED_UNVERIFIED" : "NOT_EXTRACTED";
     }
 
     public record Traceability(Verification verification, List<Source> sources,
