@@ -1,86 +1,43 @@
 # SCRUM-111 traceability acceptance test
 
-The opt-in test reads the 20 SCRUM-119 products and their documented reviews from
-local MySQL. Use a fresh local database to reproduce the test. Run Flyway through
-V5, including the V2.1 import tracking migration.
+`Scrum119TraceabilityAcceptance` reads the 20 SCRUM-119 products, their source documents,
+their section coverage and their documented reviews from the database. Like every other
+database test, it runs only against the disposable local MySQL 8.4 fixture created by
+`scripts/verify-privilege-separation.ps1`, never against a shared or cloud database. Its class
+name does not match Surefire's default includes, so `mvnw clean verify` does not run or skip it.
+It runs only when named explicitly, after the samples have been imported.
 
-1. Get the 20 JSON files from [SCRUM-119](https://github.com/pharmassist-yu/pharmassist-data/pull/8).
-2. Use the SCRUM-111 importer from the data repository with the dataset version
-   `scrum-119`. Run the normal import and then run the same files with
-   `--backfill-coverage`. See `source/sample_import/README.md` in that repository.
-3. In the same local database, run the SQL below. The field review attribution
-   and dates were confirmed with the sample reviewer. These reviews cover product
-   identity, formulation, administration route, and composition and strength.
-   The imported product records retain their overall DRAFT status.
+## Run it
 
-```sql
-START TRANSACTION;
-
-SET @reviewer = CONVERT(0x486174696365204BC3BC627261 USING utf8mb4);
-SET @fields = JSON_ARRAY('product_name', 'active_ingredients', 'pharmaceutical_form', 'routes');
-
-INSERT INTO validation_record
-    (medication_id, dataset_version_id, reviewer, review_date, outcome, checked_fields)
-SELECT t.medication_id, t.dataset_version_id, @reviewer,
-       CASE
-           WHEN t.sample_id = 'S01' THEN '2026-12-04'
-           WHEN t.sample_id IN ('S02', 'S03', 'S07', 'S08') THEN '2026-12-05'
-           ELSE '2026-12-07'
-       END,
-       'APPROVED', @fields
-FROM sample_medication_import t
-JOIN dataset_version v ON v.dataset_version_id = t.dataset_version_id
-WHERE v.version_label = 'scrum-119'
-  AND t.sample_id IN (
-      'S01', 'S02', 'S03', 'S04', 'S05', 'S07', 'S08', 'S09', 'S10', 'S11',
-      'S13', 'S14', 'S15', 'S16', 'S17', 'S18', 'S19', 'S20', 'S21', 'S22'
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM validation_record r
-      WHERE r.medication_id = t.medication_id
-        AND r.dataset_version_id = t.dataset_version_id
-  );
-
-UPDATE medication_product p
-JOIN validation_record r
-  ON r.medication_id = p.medication_id AND r.dataset_version_id = p.dataset_version_id
-JOIN dataset_version v ON v.dataset_version_id = p.dataset_version_id
-SET p.name_status = 'VERIFIED', p.form_status = 'VERIFIED', p.route_status = 'VERIFIED'
-WHERE v.version_label = 'scrum-119' AND r.outcome = 'APPROVED'
-  AND HEX(r.reviewer) = HEX(@reviewer)
-  AND JSON_CONTAINS(r.checked_fields, @fields);
-
-UPDATE medication_active_ingredient i
-JOIN validation_record r
-  ON r.medication_id = i.medication_id AND r.dataset_version_id = i.dataset_version_id
-JOIN dataset_version v ON v.dataset_version_id = i.dataset_version_id
-SET i.verification_status = 'VERIFIED'
-WHERE v.version_label = 'scrum-119' AND r.outcome = 'APPROVED'
-  AND HEX(r.reviewer) = HEX(@reviewer)
-  AND JSON_CONTAINS(r.checked_fields, @fields);
-
-SELECT COUNT(DISTINCT p.medication_id) AS reviewed_draft_products
-FROM medication_product p
-JOIN validation_record r
-  ON r.medication_id = p.medication_id AND r.dataset_version_id = p.dataset_version_id
-JOIN dataset_version v ON v.dataset_version_id = p.dataset_version_id
-WHERE v.version_label = 'scrum-119' AND p.validation_status = 'DRAFT'
-  AND r.outcome = 'APPROVED' AND HEX(r.reviewer) = HEX(@reviewer)
-  AND JSON_CONTAINS(r.checked_fields, @fields);
-```
-
-Run `COMMIT;` in the same session if the query returns 20 and all statements
-succeeded. Run `ROLLBACK;` if the count differs or a statement fails.
-
-From the backend repository, with the backend configured for that local database,
-run the following PowerShell command.
+Use a checkout of the data repository that contains the SCRUM-111 sample importer
+(`source/sample_import/import_samples.py`, with `--backfill-coverage`) and the 20 JSON files
+from SCRUM-119. Python 3 needs `mysql-connector-python` (see the importer's requirements file).
+Build the backend image from the commit under test, then run the script from the backend
+repository root:
 
 ```powershell
-.\mvnw.cmd "-Dtest=Scrum119TraceabilityTest" "-Dscrum119.acceptance=true" test
+docker build -t pharmassist-backend:scrum111-privsep .
+powershell -NoProfile -File scripts/verify-privilege-separation.ps1 -Image pharmassist-backend:scrum111-privsep -RunMaven -DataRepository C:\path\to\pharmassist-data
 ```
 
-On local MySQL 8.0.46 the test passed for all 20 samples, including their source
-documents, 60 section coverage entries, and field review history.
+If the samples are not in `<DataRepository>\samples\scrum-119`, add
+`-Scrum119Samples C:\path\to\scrum-119`.
+
+After the regular `mvnw clean verify` run has migrated the disposable test schema, the script:
+
+1. Imports the 20 samples with dataset version `scrum-119` and then runs the coverage
+   backfill on the same files. The importer uses the disposable test account and schema.
+   The products are stored as DRAFT and their fields as UNVERIFIED. The backfill writes 60
+   section coverage rows.
+2. Runs [scripts/scrum-119-reviews.sql](../scripts/scrum-119-reviews.sql). It records one
+   documented `APPROVED` review per product and marks only the reviewed product name, form,
+   route and ingredient fields VERIFIED. The review attribution and dates were confirmed with
+   the sample reviewer. The records keep their overall DRAFT status. The script checks that the
+   final query returns 20 before it commits.
+3. Runs `mvnw -Dtest=Scrum119TraceabilityAcceptance test` against the same fixture.
+
+The fixture, the test account and all imported data are removed when the script ends. The
+importer and the Maven logs are saved in the evidence directory.
 
 ## How reviews support verified statuses
 
@@ -97,5 +54,8 @@ approval. Without that support the service reports:
 | Section `EXTRACTED_VERIFIED` | section name, for example `INTERACTIONS` | `EXTRACTED_UNVERIFIED` |
 | Section `NONE_DOCUMENTED` | section name, for example `CONTRAINDICATIONS` | `NOT_EXTRACTED` |
 
-V5 adds a composite foreign key so that a validation record can only use the
-dataset version of the product it reviews.
+V4 adds a composite foreign key so that a validation record can only use the dataset version
+of the product it reviews. V4 creates the unique index it needs with `CREATE INDEX` and declares
+its keys in `CREATE TABLE`. The restricted migrator therefore applies it with its existing
+`CREATE`, `INDEX` and `REFERENCES` privileges, and neither the migrator nor the runtime account
+needs `ALTER`.

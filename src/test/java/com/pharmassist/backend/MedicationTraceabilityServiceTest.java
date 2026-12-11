@@ -10,15 +10,15 @@ import java.util.UUID;
 
 import com.pharmassist.backend.medication.MedicationTraceabilityService;
 import com.pharmassist.backend.medication.MedicationTraceabilityService.SectionCoverage;
+import com.pharmassist.backend.testsupport.IsolatedDatabaseTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
-@SpringBootTest
+@IsolatedDatabaseTest
 @Transactional
 class MedicationTraceabilityServiceTest {
 

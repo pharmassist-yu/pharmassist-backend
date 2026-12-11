@@ -88,7 +88,7 @@ public class MedicationTraceabilityService {
                 row.getObject("last_review_date", LocalDate.class)), medicationId);
     }
 
-    // Reviews are looked up in the product's dataset version, the version V5 ties them to.
+    // Reviews are looked up in the product's dataset version, the version V4 ties them to.
     private List<IngredientVerification> ingredients(long medicationId, long datasetVersionId) {
         return jdbc.query("""
                 SELECT ingredient_id, verification_status, source_id, source_section

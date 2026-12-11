@@ -8,15 +8,18 @@ import com.pharmassist.backend.medication.MedicationTraceabilityService.SectionC
 import com.pharmassist.backend.medication.MedicationTraceabilityService.Source;
 import java.time.LocalDate;
 import java.util.List;
+import com.pharmassist.backend.testsupport.IsolatedDatabaseTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-@SpringBootTest
-@EnabledIfSystemProperty(named = "scrum119.acceptance", matches = "true")
-class Scrum119TraceabilityTest {
+/**
+ * SCRUM-119 acceptance check. Surefire's default includes do not match this class, so it runs only
+ * when named explicitly, after the samples were imported into the isolated test schema. See
+ * docs/scrum-111-acceptance.md.
+ */
+@IsolatedDatabaseTest
+class Scrum119TraceabilityAcceptance {
 
     @Autowired
     private JdbcTemplate jdbc;

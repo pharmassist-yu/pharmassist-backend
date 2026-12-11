@@ -1,0 +1,2 @@
+org.springframework.context.ApplicationContextInitializer=\
+com.pharmassist.backend.config.StagingConfigurationInitializer

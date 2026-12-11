@@ -20,6 +20,8 @@
 
     <properties>
         <java.version>21</java.version>
+        <!-- Two entry points exist (backend runtime and one-shot migrator); the executable JAR starts the backend. -->
+        <start-class>com.pharmassist.backend.BackendApplication</start-class>
     </properties>
 
     <dependencies>
