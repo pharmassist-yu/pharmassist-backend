@@ -658,8 +658,9 @@ Frankfurt, using Azure MySQL **8.4.11** in Poland Central. The operator reports 
 it has not been merged into `main`. Future releases follow the reviewed `main` policy after merge.
 Azure schema, service accounts, minimum grants, V1/V2 migration and migrator lock were completed
 in Phase 3; do not repeat bootstrap or the initial migration during backend deployment.
-`main` now also contains V2.1 (SCRUM-110), which Azure staging does not have yet. Before Render
-deploys any `main` revision, complete the [V2.1 staging upgrade](#6-v21-staging-upgrade-before-deploying-main).
+**Current revision (2026-12-11).** After PR #9 merged, V2.1 was applied to Azure staging and
+Render now runs **`main` at `0a1a01d`**; see [section 6](#6-v21-staging-upgrade-before-deploying-main).
+The feature-commit details in this section record the initial deployment.
 
 **Live verification (2026-12-11).** Independent read-only HTTPS GETs returned:
 
@@ -801,11 +802,11 @@ Successful initial staging deployment does not by itself complete all SoW operat
 
 ### 6. V2.1 staging upgrade (before deploying main)
 
-SCRUM-110 added `V2_1__create_sample_medication_import.sql` to `main`. Azure staging still has
-only V1/V2, and the live Render service runs the feature commit above. A runtime built from `main`
-refuses a V1/V2-only database with `SCHEMA_NOT_READY` (Flyway is disabled at runtime), so Render
-must not switch to `main` until the steps below are done. They are the database owner's job and
-need explicit authorization; this documentation pass made no Azure connection or change.
+SCRUM-110 added `V2_1__create_sample_medication_import.sql` to `main`. A runtime built from
+`main` refuses a V1/V2-only database with `SCHEMA_NOT_READY` (Flyway is disabled at runtime), so
+Render must not switch to `main` until the steps below are done. They are the database owner's
+job and need explicit authorization. These steps were completed on Azure staging on 2026-12-11
+(record below); keep the table as the pattern for future migrations.
 
 | Step | Who / account | Action | Success criterion | If it fails |
 |---|---|---|---|---|
@@ -823,6 +824,20 @@ errors or skips; 302 earlier plus a V2.1 migration test); `verify-privilege-sepa
 passed **73/73** checks, including the V1/V2 → V2.1 upgrade above with the restricted migrator;
 `verify-staging.ps1` passed **32/32**. The expected history, the 12-table count and the 48 runtime
 DML grants now include V2.1 in both scripts and the database tests.
+
+**Azure staging record (2026-12-11, operator-authorized).** All connections used the admin or
+migrator account over TLS 1.3 with `VERIFY_IDENTITY`; credentials were read from temporary files
+outside the repository and deleted afterwards.
+
+| Check | Result |
+|---|---|
+| Preflight | Server `8.4.11-azure`; history V1/V2 only with expected checksums; migrator locked with the Phase 3 grants |
+| Migration | Image built from `main` `0a1a01d` (JAR contains V1, V2, V2.1). Two earlier attempts stopped before any schema change (wrong truststore password, then MySQL 1045 for the migrator); the migrator was relocked after each. The third run exited 0: `Current version ... 2`, `Migrating schema ... to version "2.1 - create sample medication import"`, `Successfully applied 1 migration`, `Successfully validated 3 migrations`, `MIGRATION_COMPLETE` |
+| History | `1 / 1238033334 / 1`, `2 / 270210483 / 1`, `2.1 / -1481248648 / 1` |
+| Schema / grants | 13 tables (12 application + history); `sample_medication_import` empty; app has 49 table privileges (48 DML + history `SELECT`); migrator grants unchanged |
+| Migrator lock | `account_locked = Y`; new login rejected with **3118** |
+| Render | Manual deploy of `main` `0a1a01d` succeeded; `/api/ping` HTTP 200 `ok` and `/actuator/health` HTTP 200 `UP` at 19:59:57 UTC |
+| Evidence | Outside Git; no credential value appears in the 12 database/migration log files (the 13th holds only the public HTTP checks) |
 
 **Rollback note.** The feature-commit runtime knows only V1/V2. With V2.1 applied, its Flyway
 validation reports an applied migration it cannot resolve and fails closed (`SCHEMA_NOT_READY`).

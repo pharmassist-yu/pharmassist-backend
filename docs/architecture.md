@@ -111,8 +111,8 @@ decisions in AD-08. Authentication and API-hosting decisions are unchanged.
 | Item | Current deployment / evidence |
 |---|---|
 | Backend | [pharmassist-backend-staging.onrender.com](https://pharmassist-backend-staging.onrender.com); Render Free, Frankfurt |
-| Live commit | `613e1441c7d20598dc8c16bb60b11abf3ddd7d86` from `feature/SCRUM-114-initial-staging-environment`; not merged into `main` |
-| Database | Azure MySQL `8.4.11-azure`, Poland Central; V1/V2 already applied once in Phase 3. V2.1 (SCRUM-110, on `main`) is **not yet applied**; see below |
+| Live commit | `main` at `0a1a01d` since 2026-12-11 (after PR #9). Initial deployment was `613e1441c7d20598dc8c16bb60b11abf3ddd7d86` from `feature/SCRUM-114-initial-staging-environment` |
+| Database | Azure MySQL `8.4.11-azure`, Poland Central; V1/V2 already applied once in Phase 3. V2.1 (SCRUM-110) applied on 2026-12-11 with checksum `-1481248648`; migrator relocked |
 | Render outbound ranges | `74.220.51.0/24` and `74.220.59.0/24` |
 | Endpoint observations | Independent HTTPS GETs at **2026-12-11 16:49:46 UTC** returned **HTTP 200** for `/api/ping` and `/actuator/health`; ping returned `status=ok`. A follow-up HTTPS GET during the same verification session independently confirmed health HTTP 200 and UTF-8-decoded `status=UP` |
 | Frontend / CORS | Frontend pending; temporary exact origin `https://pharmassist.invalid` retained. This does not block backend deployment or checks without an Origin header; replace it with approved frontend origins before integration |
@@ -131,7 +131,8 @@ migrator, run the one-shot migrator (it applies only V2.1, checksum `-1481248648
 (new login rejected with 3118). Only then switch Render to the merged `main` commit and expect
 `Successfully validated 3 migrations`. Once V2.1 is applied, the feature-commit runtime also fails
 closed, so do these steps in one session. The full runbook is in the README, section 6. This
-sequence was verified locally on 2026-12-11; Azure has not been changed.
+sequence was verified locally and then completed on Azure staging on 2026-12-11; Render now runs
+`main` `0a1a01d` with ping `ok` and health `UP`.
 
 Successful ping and health observations demonstrate the observed
 endpoint state, not restore/RTO/RPO, sustained availability, 50-user performance or frontend
