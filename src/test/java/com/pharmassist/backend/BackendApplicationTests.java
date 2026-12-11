@@ -1,9 +1,9 @@
 package com.pharmassist.backend;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
+import com.pharmassist.backend.testsupport.IsolatedDatabaseTest;
 
-@SpringBootTest
+@IsolatedDatabaseTest
 class BackendApplicationTests {
 
 	@Test
