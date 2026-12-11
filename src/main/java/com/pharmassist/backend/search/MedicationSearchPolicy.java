@@ -1,6 +1,7 @@
 package com.pharmassist.backend.search;
 
 import java.util.List;
+import com.pharmassist.backend.medication.MedicationCatalogRules;
 
 /**
  * Team-leader-approved temporary SCRUM-112 visibility exception. Reassess before production.
@@ -8,14 +9,8 @@ import java.util.List;
  * A reviewed VERIFIED product is eligible, but never implies verified component strengths.
  */
 final class MedicationSearchPolicy {
-    static final String PRODUCT_PREDICATE = """
-        (p.validation_status = 'VERIFIED'
-         OR (p.validation_status = 'DRAFT'
-             AND p.name_status = 'VERIFIED' AND p.form_status = 'VERIFIED'
-             AND EXISTS (SELECT 1 FROM medication_active_ingredient vi WHERE vi.medication_id = p.medication_id)
-             AND NOT EXISTS (SELECT 1 FROM medication_active_ingredient vi
-                             WHERE vi.medication_id = p.medication_id AND vi.verification_status <> 'VERIFIED')))
-        """;
+    /** Shared with medication details so both endpoints expose exactly the same records. */
+    static final String PRODUCT_PREDICATE = MedicationCatalogRules.VISIBLE_PRODUCT;
 
     private MedicationSearchPolicy() { }
 

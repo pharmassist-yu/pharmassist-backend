@@ -1042,6 +1042,68 @@ fixture and its existing test environment, targeted execution is:
 .\mvnw.cmd -B -ntp '-Dtest=MedicationSearchUnitTest,MedicationSearchIntegrationTest' test
 ```
 
-Do not point these tests at Azure, Render or an existing developer database. The verification in
-this task made no Azure/Render requests and ran no unrelated full regression, deployment or Git
-commit/push/merge operation.
+Do not point these tests at Azure, Render or an existing developer database. The verification made
+no Azure or Render requests.
+
+## Medication details (SCRUM-113 / P-32a)
+
+`GET /api/medications/{id}` returns one medication for the client's details screen. `id` is the
+`items[].id` value returned by search (the database `medication_id`, as a string). It reads the
+existing V2 tables through `JdbcTemplate`; no migration was added. The contract mirrors the client
+mock's `MedicationDetails` type at
+[`098f492`](https://github.com/pharmassist-yu/pharmassist-client/blob/098f492ab10c6fe09ea962603eedc30de2830b8c/src/services/medicationDetails.ts)
+and is **provisional**: the frontend will adapt to it.
+
+```json
+{
+  "id": "1",
+  "name": "PAROL 500 mg tablet",
+  "verificationStatus": "unverified",
+  "fieldVerification": { "name": "verified", "pharmaceuticalForm": "verified", "routeOfAdministration": "verified" },
+  "activeIngredients": [{ "name": "parasetamol", "strength": "500 mg", "verificationStatus": "verified" }],
+  "pharmaceuticalForm": "Tablet",
+  "routeOfAdministration": "ORAL",
+  "overview": null,
+  "dosage": null,
+  "commonSideEffects": null,
+  "precautions": null,
+  "tags": [],
+  "sources": [{
+    "id": "1", "title": "KISA ÜRÜN BİLGİSİ", "publisher": "TİTCK", "documentType": "KÜB",
+    "lastUpdated": "2020-02-11", "url": "https://titck.gov.tr/...", "verificationStatus": "unverified"
+  }]
+}
+```
+
+| Field | Source and rule |
+|---|---|
+| `verificationStatus` | `verified` only for a `VERIFIED` product; `DRAFT` stays `unverified` even when visible |
+| `fieldVerification` | Product name/form/route statuses. `VERIFIED` → `verified`; `UNVERIFIED` and `AMBIGUOUS` → `unverified`; no route row → `missing` |
+| `activeIngredients[]` | Every ingredient with its own strength (same format as search) and status. Unlike search, an unverified strength is returned, labelled by its own status |
+| `routeOfAdministration` | `route_of_administration.name_tr` as stored (imported data holds codes such as `ORAL`); several routes are joined with `, `; `null` when none |
+| Clinical fields | `overview`, `dosage`, `commonSideEffects`, `precautions` are `null` and `tags` is `[]`: the schema holds no such content and nothing is generated |
+| `sources[]` | Current (non-superseded) documents, KÜB first. `SMPC_KUB` → `KÜB`, `PIL_KT` → `KT`; `lastUpdated` = document version date; `url` is an additional field |
+| `sources[].publisher` | `TİTCK` only when the URL host is `titck.gov.tr` or a subdomain; otherwise omitted |
+| `sources[].verificationStatus` | Always `unverified`: V2 stores no per-document review. Switch to record-based status when SCRUM-111 (V3/V4) is merged |
+
+Visibility reuses the temporary search policy (now `MedicationCatalogRules`, shared by both
+endpoints), so every search result opens and hidden records stay hidden. Errors use the search
+shape (`code`, `message`, `parameter`, `reason`):
+
+| Case | HTTP | `code` |
+|---|---|---|
+| `id` is not a positive decimal integer of at most 18 digits | 400 | `INVALID_MEDICATION_ID` |
+| No record, or a record outside the visibility policy (`IN_REVIEW`, `REJECTED`, `WITHDRAWN`, DRAFT with unverified required fields) | 404 | `MEDICATION_NOT_FOUND` |
+| Database failure | 503 | `DETAILS_UNAVAILABLE` (fixed message, no SQL details) |
+
+**Verification (2026-12-12, local only).** On the same isolated MySQL 8.4 fixture with the 20
+imported SCRUM-119 samples: `MedicationDetailsIntegrationTest` (13) compares every sample's name,
+form, route, ingredients, strengths, statuses and both TİTCK sources with the original JSON, checks
+the 7 combinations, search-to-details ID round trips, missing versus unverified fields, hidden
+statuses, superseded sources, foreign-host publishers and 400/404 errors. `MedicationDetailsUnitTest`
+(39) covers ID parsing, status mapping, publisher rules, the shared strength format, explicit nulls
+and the safe 503. Run them with the search tests through the same fixture:
+
+```powershell
+.\mvnw.cmd -B -ntp '-Dtest=MedicationDetails*Test,MedicationSearch*Test' test
+```
