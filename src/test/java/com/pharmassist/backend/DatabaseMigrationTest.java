@@ -58,6 +58,16 @@ class DatabaseMigrationTest {
 				"medication_route", "medication_active_ingredient");
 	}
 
+	@Test
+	void sampleImportTrackingMigrationIsApplied() {
+		assertMigrationSucceeded("2.1");
+
+		Integer tables = jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'sample_medication_import'",
+				Integer.class);
+		assertThat(tables).isEqualTo(1);
+	}
+
 	private void assertMigrationSucceeded(String version) {
 		assertThat(flyway.info().applied()).anySatisfy((MigrationInfo migration) -> {
 			assertThat(migration.getVersion()).isNotNull();

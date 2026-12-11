@@ -4,10 +4,9 @@
 **Status:** Architecture design baseline (AD-01–AD-09).  
 **Diagram:** [Architecture overview](architecture.png) · [Editable draw.io source](architecture.drawio)
 
-The editable draw.io source shows the live Render Free backend in Frankfurt and Azure MySQL 8.4.11
-in Poland Central. The linked PNG has not been regenerated and still shows the historical Aiven
-recommendation. Use the draw.io source
-and the SCRUM-114 deployment table below for the current database decision.
+The diagram shows the live Render Free backend in Frankfurt and Azure MySQL 8.4.11 in Poland
+Central. The PNG was re-exported from the draw.io source on 2026-12-11; both show the same labels.
+The SCRUM-114 deployment table below records the current database decision.
 
 ## 1. Architecture description (one-page core)
 
@@ -76,7 +75,7 @@ hardening, validated on local MySQL 8.4.13 and applied to Azure in Phase 3:
 
 - An administrator account manages the database, users and grants.
 - A TLS-only `pharmassist_migrator` account has only schema-scoped `SELECT, INSERT, CREATE, INDEX,
-  REFERENCES` for current V1/V2, plus UPDATE only on Flyway history for its `SELECT ... FOR UPDATE`
+  REFERENCES` for current migrations (V1, V2, V2.1), plus UPDATE only on Flyway history for its `SELECT ... FOR UPDATE`
   lock. No application-table UPDATE, DELETE, ALTER, DROP, global privileges or GRANT OPTION. Initial
   history pregrant includes CREATE (required before the table exists); the redundant table CREATE
   is revoked after Flyway creates history. It runs without HTTP and is locked afterwards.
@@ -113,7 +112,7 @@ decisions in AD-08. Authentication and API-hosting decisions are unchanged.
 |---|---|
 | Backend | [pharmassist-backend-staging.onrender.com](https://pharmassist-backend-staging.onrender.com); Render Free, Frankfurt |
 | Live commit | `613e1441c7d20598dc8c16bb60b11abf3ddd7d86` from `feature/SCRUM-114-initial-staging-environment`; not merged into `main` |
-| Database | Azure MySQL `8.4.11-azure`, Poland Central; V1/V2 already applied once in Phase 3 |
+| Database | Azure MySQL `8.4.11-azure`, Poland Central; V1/V2 already applied once in Phase 3. V2.1 (SCRUM-110, on `main`) is **not yet applied**; see below |
 | Render outbound ranges | `74.220.51.0/24` and `74.220.59.0/24` |
 | Endpoint observations | Independent HTTPS GETs at **2026-12-11 16:49:46 UTC** returned **HTTP 200** for `/api/ping` and `/actuator/health`; ping returned `status=ok`. A follow-up HTTPS GET during the same verification session independently confirmed health HTTP 200 and UTF-8-decoded `status=UP` |
 | Frontend / CORS | Frontend pending; temporary exact origin `https://pharmassist.invalid` retained. This does not block backend deployment or checks without an Origin header; replace it with approved frontend origins before integration |
@@ -123,7 +122,18 @@ decisions in AD-08. Authentication and API-hosting decisions are unchanged.
 This live staging deployment uses the feature commit recorded above; it is not a deployment from
 `main`. The general policy for future releases and migrations remains reviewed code merged to
 `main`, as described in the [README](../README.md). Do not repeat database/account bootstrap or
-V1/V2 when deploying the backend. Successful ping and health observations demonstrate the observed
+V1/V2 when deploying the backend.
+
+**Before deploying `main` (V2.1).** A runtime built from `main` refuses the current V1/V2-only
+staging database with `SCHEMA_NOT_READY`. An authorized administrator must first unlock the
+migrator, run the one-shot migrator (it applies only V2.1, checksum `-1481248648`), grant the app
+`SELECT, INSERT, UPDATE, DELETE` on `sample_medication_import`, and lock the migrator again
+(new login rejected with 3118). Only then switch Render to the merged `main` commit and expect
+`Successfully validated 3 migrations`. Once V2.1 is applied, the feature-commit runtime also fails
+closed, so do these steps in one session. The full runbook is in the README, section 6. This
+sequence was verified locally on 2026-12-11; Azure has not been changed.
+
+Successful ping and health observations demonstrate the observed
 endpoint state, not restore/RTO/RPO, sustained availability, 50-user performance or frontend
 acceptance. Successful restore, RTO ≤ 4 h, RPO ≤ 24 h, availability ≥ 95% and 50 concurrent users
 with p95 < 2.5 s still require measured evidence. Frontend integration remains separate pending work.
@@ -181,5 +191,6 @@ The architecture decisions are selected; the following lower-level choices remai
 - SCRUM-114 final local staging evidence on **2026-12-11**: `verify-staging.ps1` exited 0 with **32/32 checks passed** (`docker-staging-2026-12-11.log`), covering verified TLS, ping/health, exact wrong-hostname/CA rejection, local port behavior, the immutable cloud marker and runtime-payload source/secret absence. This local result is separate from the 2026-12-08 Maven and privilege evidence; that verification run performed no Azure deployment.
 - SCRUM-114 Phase 3 completed on **2026-12-11** against Azure MySQL `8.4.11-azure`: `pharmassist_staging` was created with `utf8mb4` / `utf8mb4_unicode_ci`; the one-shot migrator applied V1/V2 once with checksums `1238033334` / `270210483`. Verification confirmed 11 application tables, 15 foreign keys, 5 enforced CHECK constraints, exact minimum account grants, app TLS 1.3 and production schema readiness. The migrator is locked and a new login was rejected with MySQL **3118**. That database setup did not deploy a backend HTTP service or run the automated database test suite against Azure; Render was still in preparation at that stage.
 - The later live Render staging revision, URL, regions, outbound ranges and endpoint observations are recorded in the live staging table above. This deployment has not merged the feature commit into `main` and does not establish NFR operational acceptance.
+- SCRUM-114 V2.1 synchronization on **2026-12-11** (after merging `main` with SCRUM-110), local only on official MySQL 8.4.13: Maven `clean verify` passed **303** tests with 0 failures/errors/skips; the privilege-separation script passed **73/73** checks, including a V1/V2 → V2.1 upgrade with the restricted migrator; the Docker/staging security script passed **32/32**. No Azure connection was made.
 - The editable diagram records Azure MySQL 8.4.11 / Poland Central, V1/V2 applied once and the live Render Free backend in Frankfurt. `architecture.png` was re-exported from this draw.io source on 2026-12-11 and shows the same labels.
 - During the earlier local compatibility and Phase 2 verification runs, the isolated 8.4 database used host loopback port 3308; existing 8.0 resources were preserved and not retested. Earlier Azure read-only evidence was preserved before Maven clean. Those local runs performed no cloud writes, migrations, database/user creation or automated cloud tests. Their results and the completed Phase 3 database setup do not establish actual billing or NFR-5.x acceptance; measured restore/RTO/RPO, availability and load checks remain required.

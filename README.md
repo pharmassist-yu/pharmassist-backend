@@ -333,8 +333,8 @@ resources and then applied and verified on Azure in Phase 3 on 2026-12-11.
 | Account | Purpose | Privileges (on the application schema only) |
 |---|---|---|
 | Administrator | Creates the database, users and grants; never used by the application | Provider admin account |
-| `pharmassist_migrator` | One-shot V1/V2 migration and history validation | `SELECT, INSERT, CREATE, INDEX, REFERENCES` on the literal application schema; `UPDATE` only on `flyway_schema_history` for Flyway's locking read; no application-table UPDATE, DELETE, ALTER, DROP, global privileges or `GRANT OPTION`; `REQUIRE SSL`; locked (`ACCOUNT LOCK`) between migrations |
-| `pharmassist_app` | Backend runtime | `SELECT, INSERT, UPDATE, DELETE` on each of the 11 application tables; `SELECT` only on `flyway_schema_history`; no DDL, `DROP`, `GRANT` or user management; `REQUIRE SSL` |
+| `pharmassist_migrator` | One-shot Flyway migration (V1, V2, V2.1) and history validation | `SELECT, INSERT, CREATE, INDEX, REFERENCES` on the literal application schema; `UPDATE` only on `flyway_schema_history` for Flyway's locking read; no application-table UPDATE, DELETE, ALTER, DROP, global privileges or `GRANT OPTION`; `REQUIRE SSL`; locked (`ACCOUNT LOCK`) between migrations |
+| `pharmassist_app` | Backend runtime | `SELECT, INSERT, UPDATE, DELETE` on each of the 12 application tables (11 from V1/V2 plus `sample_medication_import` from V2.1); `SELECT` only on `flyway_schema_history`; no DDL, `DROP`, `GRANT` or user management; `REQUIRE SSL` |
 | `pharmassist_test` | Disposable local test fixture only | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP` on its random `pharmassist_test_<suffix>` schema only; never provisioned on Azure |
 
 The application database is created with an explicit `CHARACTER SET utf8mb4 COLLATE
@@ -364,7 +364,7 @@ The local suite verifies denial on a similarly named schema. Table-level databas
    It requires the `staging` profile and the same TLS policy, rejects command-line arguments, keeps
    Flyway `clean` disabled, validates after migrating and prints `MIGRATION_COMPLETE`.
 3. The administrator revokes the redundant history-table CREATE, verifies migration exit status,
-   V1/V2 history/checksums and exact grants,
+   V1/V2/V2.1 history/checksums and exact grants,
    grants the runtime privileges above and locks the migrator. Verify the lock and a rejected new
    migrator login before starting runtime. Keep this check outside the app account; do not give the
    application access to MySQL account-management metadata.
@@ -381,8 +381,11 @@ a runtime deployed before its migration, or against a stale or tampered schema, 
 the runtime refuses an empty schema with `SCHEMA_NOT_READY` after an independently successful
 TLS connection; missing, pending, future, failed and checksum-mismatched histories are checked
 separately, with no listening HTTP port. `DATABASE_UNAVAILABLE` has its own connection-failure probe.
-The migration applies V1/V2 with checksums
-`1238033334`/`270210483`; the runtime is healthy and its DML works; DDL, history changes, other
+The migration applies V1/V2/V2.1 with checksums
+`1238033334`/`270210483`/`-1481248648`. An upgrade scenario then rolls the fixture back to a
+V1/V2-only history (the state of Azure staging), confirms the runtime refuses it with
+`SCHEMA_NOT_READY`, and shows that the restricted migrator applies only V2.1 and the runtime
+starts once the `sample_medication_import` grant is added. The runtime is healthy and its DML works; DDL, history changes, other
 databases, global and user-management statements are denied; TLS and hostname verification are
 enforced; a restart runs no migration; a locked migrator cannot log in; tampered history is refused.
 With `-RunMaven`, it also runs `mvnw clean verify` through the test gate against a separate disposable
@@ -655,6 +658,8 @@ Frankfurt, using Azure MySQL **8.4.11** in Poland Central. The operator reports 
 it has not been merged into `main`. Future releases follow the reviewed `main` policy after merge.
 Azure schema, service accounts, minimum grants, V1/V2 migration and migrator lock were completed
 in Phase 3; do not repeat bootstrap or the initial migration during backend deployment.
+`main` now also contains V2.1 (SCRUM-110), which Azure staging does not have yet. Before Render
+deploys any `main` revision, complete the [V2.1 staging upgrade](#6-v21-staging-upgrade-before-deploying-main).
 
 **Live verification (2026-12-11).** Independent read-only HTTPS GETs returned:
 
@@ -793,6 +798,41 @@ have evidence; the broader operational criteria retain their own status:
 
 CI/CD, base-image digest/cache optimization, JVM tuning and future CA rotation remain deferred.
 Successful initial staging deployment does not by itself complete all SoW operational acceptance.
+
+### 6. V2.1 staging upgrade (before deploying main)
+
+SCRUM-110 added `V2_1__create_sample_medication_import.sql` to `main`. Azure staging still has
+only V1/V2, and the live Render service runs the feature commit above. A runtime built from `main`
+refuses a V1/V2-only database with `SCHEMA_NOT_READY` (Flyway is disabled at runtime), so Render
+must not switch to `main` until the steps below are done. They are the database owner's job and
+need explicit authorization; this documentation pass made no Azure connection or change.
+
+| Step | Who / account | Action | Success criterion | If it fails |
+|---|---|---|---|---|
+| 1 | Reviewer | Merge PR #9 into `main`; record the merge commit | `main` contains V1, V2 and V2.1 | Do not continue |
+| 2 | Administrator | Read-only check: history shows V1/V2 only, both `success=1`, checksums `1238033334` / `270210483` | Exactly two rows, as in Phase 3 | Stop; investigate before any migration |
+| 3 | Administrator | `ALTER USER 'pharmassist_migrator'@'%' ACCOUNT UNLOCK;` | Migrator can log in over TLS | Stop; runtime is unaffected |
+| 4 | Migrator (one-shot) | Run `MigrationApplication` from an image built from the merge commit, with the Phase 3 staging profile, TLS truststore and migrator credentials. No HTTP server, no published port | Exit 0, `MIGRATION_COMPLETE`, log shows migration to version `2.1` only | Lock migrator again (step 6); review partial DDL; do not retry automatically |
+| 5 | Administrator | Verify history: V1/V2 unchanged, V2.1 `success=1` with checksum `-1481248648`; `sample_medication_import` exists (12 application tables). Then `GRANT SELECT, INSERT, UPDATE, DELETE ON pharmassist_staging.sample_medication_import TO 'pharmassist_app'@'%';` | `SHOW GRANTS` for the app lists 12 table DML grants plus `SELECT` on `flyway_schema_history`; nothing else added | Revoke the new grant; keep Render on the feature commit |
+| 6 | Administrator | `ALTER USER 'pharmassist_migrator'@'%' ACCOUNT LOCK;` | A new migrator login is rejected with **3118** | Do not deploy until locked |
+| 7 | Operator | In Render, deploy the reviewed `main` merge commit (Auto-Deploy stays Off) | Startup log shows `Successfully validated 3 migrations`; `/actuator/health` `UP`; `/api/ping` `ok` | Fix forward on `main`; see the rollback note below |
+
+**Local verification of this upgrade (2026-12-11).** After merging `main` into the SCRUM-114
+branch, on official MySQL 8.4.13 only: Maven `clean verify` passed **303** tests (0 failures,
+errors or skips; 302 earlier plus a V2.1 migration test); `verify-privilege-separation.ps1 -RunMaven`
+passed **73/73** checks, including the V1/V2 → V2.1 upgrade above with the restricted migrator;
+`verify-staging.ps1` passed **32/32**. The expected history, the 12-table count and the 48 runtime
+DML grants now include V2.1 in both scripts and the database tests.
+
+**Rollback note.** The feature-commit runtime knows only V1/V2. With V2.1 applied, its Flyway
+validation reports an applied migration it cannot resolve and fails closed (`SCHEMA_NOT_READY`).
+So once step 4 succeeds, roll back by fixing forward on `main`, not by redeploying `613e1441…`.
+Until step 7, the live service keeps running unchanged on its open connections; if it restarts
+between steps 4 and 7, it stays down until `main` is deployed. Do steps 4–7 in one session.
+
+The app grant on `sample_medication_import` follows the same pattern as every other application
+table (full DML). Which component performs the sample import is outside SCRUM-114; narrow this
+grant if the team decides the runtime only reads it.
 
 ### Sources for the historical comparison (official provider pages)
 

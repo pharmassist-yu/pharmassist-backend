@@ -30,10 +30,10 @@ $runSucceeded = $false
 $savedEnvironment = @{}
 $created = @{ Network = $false; Tls = $false; Data = $false }
 $fixtureDirectory = Join-Path ([IO.Path]::GetTempPath()) $prefix
-$expectedHistory = "1`t1238033334`t1`n2`t270210483`t1"
+$expectedHistory = "1`t1238033334`t1`n2`t270210483`t1`n2.1`t-1481248648`t1"
 $applicationTables = @('connection_check', 'pharmaceutical_form', 'route_of_administration', 'unit',
     'active_ingredient', 'dataset_version', 'source_document', 'medication_product', 'medication_source',
-    'medication_route', 'medication_active_ingredient')
+    'medication_route', 'medication_active_ingredient', 'sample_medication_import')
 if (-not $EvidenceDirectory) {
     $EvidenceDirectory = Join-Path ([Environment]::GetFolderPath('Desktop')) ("PharmAssist-SCRUM114-Evidence\" +
         (Get-Date -Format 'yyyy-MM-dd') + '-privsep-' + $prefix.Substring($prefix.Length - 12))
@@ -287,7 +287,7 @@ function Assert-DeploymentReady {
         "SELECT TABLE_NAME, GROUP_CONCAT(PRIVILEGE_TYPE ORDER BY PRIVILEGE_TYPE SEPARATOR ',') FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE=$appGrantee AND TABLE_SCHEMA='$schema' GROUP BY TABLE_NAME ORDER BY TABLE_NAME")).Output.Trim() -replace "`r", ''
     $expectedApp = @($applicationTables | ForEach-Object { "$_`tDELETE,INSERT,SELECT,UPDATE" }) + @("flyway_schema_history`tSELECT")
     $expectedApp = ($expectedApp | Sort-Object) -join "`n"
-    Assert-Check ($actualApp -eq $expectedApp) 'Admin preflight confirms exactly 44 runtime DML grants plus history SELECT'
+    Assert-Check ($actualApp -eq $expectedApp) ("Admin preflight confirms exactly $($applicationTables.Count * 4) runtime DML grants plus history SELECT")
     $actualMigrator = (Invoke-Sql -User 'root' -Password $script:rootPassword -Socket -Sql (
         "SELECT GROUP_CONCAT(PRIVILEGE_TYPE ORDER BY PRIVILEGE_TYPE SEPARATOR ',') FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE=$migratorGrantee AND TABLE_SCHEMA IN $grantScope")).Output.Trim()
     $scope = (Invoke-Sql -User 'root' -Password $script:rootPassword -Socket -Sql (@"
@@ -434,7 +434,7 @@ GRANT SELECT ON $schemaGrant.* TO 'pharmassist_app'@'%';
     Assert-Check ($migration.Logs -notmatch '(?i)tomcat|netty|undertow|web server|Started BackendApplication' -and
         ($migration.Ports -eq '{}' -or $migration.Ports -eq 'null')) 'Migrator process starts no web server and publishes no port'
     $history = Get-History
-    Assert-Check ($history -eq $expectedHistory) 'Flyway V1/V2 succeeded with checksums 1238033334 / 270210483'
+    Assert-Check ($history -eq $expectedHistory) 'Flyway V1/V2/V2.1 succeeded with checksums 1238033334 / 270210483 / -1481248648'
     Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql "REVOKE CREATE ON $schema.flyway_schema_history FROM 'pharmassist_migrator'@'%'" | Out-Null
     Assert-Denied 'pharmassist_migrator' $migratorPassword "UPDATE connection_check SET note='forbidden' WHERE id=-1" '1142' 'Migrator history UPDATE does not allow UPDATE on application tables'
     Assert-Denied 'pharmassist_migrator' $migratorPassword 'DELETE FROM connection_check WHERE id=-1' '1142' 'Migrator cannot DELETE application data'
@@ -444,7 +444,7 @@ GRANT SELECT ON $schemaGrant.* TO 'pharmassist_app'@'%';
     $results.M2.SchemaGrantPattern = $schemaGrantName
     $tableCount = (Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (
         "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$schema' AND table_type='BASE TABLE'")).Output.Trim()
-    Assert-Check ($tableCount -eq '12') 'Eleven application tables plus flyway_schema_history exist'
+    Assert-Check ($tableCount -eq [string]($applicationTables.Count + 1)) ("$($applicationTables.Count) application tables plus flyway_schema_history exist")
     $historyIndex = (Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (
         "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$schema' AND TABLE_NAME='flyway_schema_history' AND COLUMN_NAME='success' AND NON_UNIQUE=1")).Output.Trim()
     Assert-Check ($historyIndex -eq '1') 'Flyway creates its history success index with the restricted five-privilege migrator'
@@ -479,7 +479,7 @@ GRANT SELECT ON $schemaGrant.* TO 'pharmassist_app'@'%';
     Assert-Check ((Invoke-RestMethod "$base/api/ping" -TimeoutSec 3).status -eq 'ok') 'Runtime /api/ping returns ok'
     $runtimeLogs = (Invoke-Docker -Arguments @('logs', $runtime)).Output
     Assert-Check ($runtimeLogs -notmatch 'Migrating schema|Successfully applied|Creating Schema History' -and
-        $runtimeLogs -match 'Successfully validated 2 migrations') 'Runtime only validates Flyway history read-only; it never migrates'
+        $runtimeLogs -match 'Successfully validated 3 migrations') 'Runtime only validates Flyway history read-only; it never migrates'
     $tls = (Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (
         "SELECT DISTINCT s.VARIABLE_VALUE FROM performance_schema.status_by_thread s JOIN performance_schema.threads t ON t.THREAD_ID=s.THREAD_ID WHERE t.PROCESSLIST_USER='pharmassist_app' AND s.VARIABLE_NAME='Ssl_version'")).Output.Trim()
     Assert-Check ($tls -match '^TLSv1\.[23]$') "Runtime sessions use verified TLS ($tls)"
@@ -546,6 +546,24 @@ FROM flyway_schema_history WHERE version='2';
         }
         Assert-Check ((Get-History) -eq $expectedHistory) ("History restored after the " + $fault.Name + ' probe')
     }
+    # ---- Incremental upgrade mirroring the live staging database (V1/V2 applied, V2.1 not yet applied).
+    # Local admin fault injection only: reproduce that state, prove the runtime refuses it, then apply V2.1
+    # with the same restricted migrator, unlocked only for the job, and restore the runtime grant.
+    Invoke-Sql -User 'root' -Password $rootPassword -Socket -Database $schema -Sql (
+        "REVOKE SELECT, INSERT, UPDATE, DELETE ON $schema.sample_medication_import FROM 'pharmassist_app'@'%'; DROP TABLE sample_medication_import; DELETE FROM flyway_schema_history WHERE version='2.1';") | Out-Null
+    Assert-Check ((Get-History) -eq "1`t1238033334`t1`n2`t270210483`t1") 'Upgrade fixture reproduces a V1/V2-only staging database'
+    $beforeUpgrade = Start-Runtime 'runtime-before-v2-1' 'pharmassist_app' $appPassword -Publish
+    $null = Assert-RuntimeRejected $beforeUpgrade 'SCHEMA_NOT_READY' 'Runtime refuses to serve a V1/V2 database before V2.1 is applied'
+    $results.L1.Scenarios += 'pending V2.1 upgrade: SCHEMA_NOT_READY'
+    Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql "ALTER USER 'pharmassist_migrator'@'%' ACCOUNT UNLOCK;" | Out-Null
+    $upgrade = Invoke-Migrator 'migrator-v2-1-upgrade' $migratorPassword
+    Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON $schema.sample_medication_import TO 'pharmassist_app'@'%'; ALTER USER 'pharmassist_migrator'@'%' ACCOUNT LOCK;") | Out-Null
+    Assert-Check ($upgrade.Code -eq 0 -and $upgrade.Logs -match 'MIGRATION_COMPLETE' -and $upgrade.Logs -match 'to version "2\.1' -and
+        $upgrade.Logs -notmatch 'to version "(1|2) ' -and (Get-History) -eq $expectedHistory) 'Restricted migrator applies only V2.1 to a V1/V2 database; V1/V2 history is unchanged'
+    $afterUpgrade = Start-Runtime 'runtime-after-v2-1' 'pharmassist_app' $appPassword -Publish
+    Assert-Check ($null -ne (Wait-Healthy $afterUpgrade)) 'Runtime reports health UP after V2.1, the runtime grant and migrator re-lock'
+
     $results.L1.NoHttpDuringFailures = $true
     $results.L1.NegativeScenarios = $results.L1.Scenarios.Count
     $results.L1.Status = 'RESOLVED'
@@ -618,7 +636,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
         $fresh = $reports.Count -gt 0 -and @($reports | Where-Object {
             $_.LastWriteTimeUtc -lt $mavenStartedUtc.AddSeconds(-2) -or $_.LastWriteTimeUtc -gt $mavenFinishedUtc.AddSeconds(2)
         }).Count -eq 0
-        $totals = [ordered]@{ Tests=0; Failures=0; Errors=0; Skipped=0; PreviousBaseline=259; AddedTests=0 }
+        $totals = [ordered]@{ Tests=0; Failures=0; Errors=0; Skipped=0; PreviousBaseline=302; AddedTests=0 }
         $isolationTests = 0
         $lateOverrideTests = 0
         $realDatabaseTests = 0
@@ -656,7 +674,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
         $results.M1.NewIsolationTests = $isolationTests - 57
         $results.M1.DynamicRegistrarRegressionTests = $lateOverrideTests
         $results.M1.RealMySql84SchemaTests = $realDatabaseTests
-        Assert-Check ($mavenExit -eq 0 -and $fresh -and $logText -match 'BUILD SUCCESS' -and $totals.Tests -ge 259 -and
+        Assert-Check ($mavenExit -eq 0 -and $fresh -and $logText -match 'BUILD SUCCESS' -and $totals.Tests -ge 302 -and
             $totals.Failures -eq 0 -and $totals.Errors -eq 0 -and $totals.Skipped -eq 0 -and $lateOverrideTests -gt 0) "Maven clean verify and fresh XML reports passed against the gated disposable 8.4 schema ($($results.MavenSummary))"
         $results.M1.Status = 'RESOLVED'
     }

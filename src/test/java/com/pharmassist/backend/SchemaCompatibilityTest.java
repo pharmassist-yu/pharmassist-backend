@@ -38,7 +38,8 @@ class SchemaCompatibilityTest {
 
 	private static final List<String> APPLICATION_TABLES = List.of("connection_check", "pharmaceutical_form",
 			"route_of_administration", "unit", "active_ingredient", "dataset_version", "source_document",
-			"medication_product", "medication_source", "medication_route", "medication_active_ingredient");
+			"medication_product", "medication_source", "medication_route", "medication_active_ingredient",
+			"sample_medication_import");
 
 	@Autowired
 	private DataSource dataSource;
@@ -90,6 +91,10 @@ class SchemaCompatibilityTest {
 		});
 		assertThat(flyway.info().applied()).anySatisfy(migration -> {
 			assertThat(migration.getVersion().getVersion()).isEqualTo("2");
+			assertThat(migration.getChecksum()).isNotNull();
+		});
+		assertThat(flyway.info().applied()).anySatisfy(migration -> {
+			assertThat(migration.getVersion().getVersion()).isEqualTo("2.1");
 			assertThat(migration.getChecksum()).isNotNull();
 		});
 		assertThat(jdbc.queryForList(historyQuery)).isEqualTo(before);
