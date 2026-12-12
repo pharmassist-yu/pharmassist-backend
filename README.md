@@ -282,6 +282,9 @@ The fixture is created by `scripts/verify-privilege-separation.ps1 -RunMaven`, w
 disposable MySQL 8.4 container, a test schema and account, a synthetic CA and the manifest, runs
 `mvnw clean verify` and removes everything afterwards. Running `mvnw clean verify` without these
 inputs fails the database tests by design. Configuration and MVC tests do not need a database.
+Add `-DataRepository <pharmassist-data checkout>` to also import the SCRUM-119 samples into the
+disposable schema and run the SCRUM-111 acceptance test
+([docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md)).
 
 ### SCRUM-114: isolated MySQL 8.4 compatibility validation
 
@@ -492,6 +495,31 @@ normalized strength against its units. These checks depend on multiple rows.
 
 V2 creates empty tables. Medication import, API endpoints, optional package and synonym tables,
 and the full risk and review schemas are separate work.
+
+### Source traceability and verification (SCRUM-110, SCRUM-111)
+
+- V2.1 adds `sample_medication_import`, which the sample importer in the data repository uses to
+  track each imported sample per dataset version.
+- V3 adds `medication_section_coverage` (P-12a Section 3.12). Its status separates a section that
+  was not processed (`NOT_EXTRACTED`) from a section that was read and states nothing relevant
+  (`NONE_DOCUMENTED`).
+- V4 adds `validation_record` (P-12a Section 3.13), the documented review history. A composite
+  foreign key ties each review to the dataset version of the product it reviews. V4 creates the
+  required unique index with `CREATE INDEX` and declares its keys in `CREATE TABLE`, so the
+  controlled migrator applies it with its existing `CREATE`, `INDEX` and `REFERENCES` privileges.
+  Neither the migrator nor the runtime account needs `ALTER`.
+- After V3 and V4, the runtime account needs `SELECT, INSERT, UPDATE, DELETE` on
+  `medication_section_coverage` and `validation_record`, like the other application tables.
+
+New products default to `DRAFT` and their fields to `UNVERIFIED`. `MedicationTraceabilityService`
+returns a product's source documents, field and section statuses, and review history. A stored
+verified status is returned only when the latest matching review is `APPROVED`. See
+[docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md) for the review keys and the
+SCRUM-119 acceptance test.
+
+V4 was revised on the SCRUM-111 branch before it reached `main` or any shared database: it now
+includes the composite key that an earlier branch-only V5 added with `ALTER TABLE`. A local
+development database that applied the earlier V4/V5 fails Flyway validation and must be recreated.
 
 ## Cloud database decision and historical comparison
 
@@ -848,6 +876,30 @@ between steps 4 and 7, it stays down until `main` is deployed. Do steps 4–7 in
 The app grant on `sample_medication_import` follows the same pattern as every other application
 table (full DML). Which component performs the sample import is outside SCRUM-114; narrow this
 grant if the team decides the runtime only reads it.
+
+### 7. V3/V4 staging upgrade (SCRUM-111)
+
+SCRUM-111 adds `V3__create_medication_section_coverage.sql` and `V4__create_validation_record.sql`.
+Both run under the controlled migration process with the existing migrator privileges
+(`SELECT, INSERT, CREATE, INDEX, REFERENCES` plus history-only `UPDATE`). V4 creates its unique
+index with `CREATE INDEX` and declares its foreign keys in `CREATE TABLE`, so it needs no `ALTER`.
+The runtime account gains only table DML on the two new tables. The upgrade follows the steps of
+section 6, with these values:
+
+| Step | Change for V3/V4 |
+|---|---|
+| 2 | History is V1/V2/V2.1, all `success=1`. If V2.1 is still missing, the same job applies V2.1, V3 and V4 in order |
+| 4 | The migrator log shows migrations to versions `3` and `4` (and `2.1` if it was pending) and none to `1` or `2` |
+| 5 | V3 checksum `871703047`, V4 checksum `772848217`; 14 application tables. Then `GRANT SELECT, INSERT, UPDATE, DELETE` on `pharmassist_staging.medication_section_coverage` and `pharmassist_staging.validation_record` to `'pharmassist_app'@'%'`. `SHOW GRANTS` lists 14 table DML grants plus `SELECT` on `flyway_schema_history` |
+| 7 | Startup log shows `Successfully validated 5 migrations` |
+
+**Local verification (2026-12-12).** After merging `main` into the SCRUM-111 branch, on official
+MySQL 8.4 only: `verify-privilege-separation.ps1 -RunMaven -DataRepository …` passed **80/80** checks.
+These include a V1/V2 → V2.1/V3/V4 upgrade with the restricted migrator, 56 runtime DML grants,
+Maven `clean verify` with **312** tests (0 failures, errors or skips) and the SCRUM-119 acceptance
+test on the disposable schema (see [docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md)).
+`verify-staging.ps1` passed **32/32** checks, including Flyway V1/V2/V2.1/V3/V4 and 57 runtime
+table grants (56 DML plus history `SELECT`). No Azure connection was made.
 
 ### Sources for the historical comparison (official provider pages)
 
