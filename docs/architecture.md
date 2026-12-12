@@ -75,7 +75,7 @@ hardening, validated on local MySQL 8.4.13 and applied to Azure in Phase 3:
 
 - An administrator account manages the database, users and grants.
 - A TLS-only `pharmassist_migrator` account has only schema-scoped `SELECT, INSERT, CREATE, INDEX,
-  REFERENCES` for current migrations (V1, V2, V2.1), plus UPDATE only on Flyway history for its `SELECT ... FOR UPDATE`
+  REFERENCES` for current migrations (V1, V2, V2.1, V3, V4), plus UPDATE only on Flyway history for its `SELECT ... FOR UPDATE`
   lock. No application-table UPDATE, DELETE, ALTER, DROP, global privileges or GRANT OPTION. Initial
   history pregrant includes CREATE (required before the table exists); the redundant table CREATE
   is revoked after Flyway creates history. It runs without HTTP and is locked afterwards.

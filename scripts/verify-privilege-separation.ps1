@@ -2,7 +2,12 @@ param(
     [string]$Image = 'pharmassist-backend:scrum114-privsep',
     [string]$MySqlImage = 'mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378',
     [string]$EvidenceDirectory = '',
-    [switch]$RunMaven
+    [switch]$RunMaven,
+    # Optional SCRUM-111 acceptance: a pharmassist-data checkout with the sample importer and the
+    # 20 SCRUM-119 JSON samples. Requires -RunMaven, Python and mysql-connector-python.
+    [string]$DataRepository = '',
+    # Defaults to <DataRepository>/samples/scrum-119.
+    [string]$Scrum119Samples = ''
 )
 
 # SCRUM-114 phase 2.2: local-only verification of the admin / migrator / runtime account model and of
@@ -30,10 +35,14 @@ $runSucceeded = $false
 $savedEnvironment = @{}
 $created = @{ Network = $false; Tls = $false; Data = $false }
 $fixtureDirectory = Join-Path ([IO.Path]::GetTempPath()) $prefix
-$expectedHistory = "1`t1238033334`t1`n2`t270210483`t1`n2.1`t-1481248648`t1"
+$expectedHistory = "1`t1238033334`t1`n2`t270210483`t1`n2.1`t-1481248648`t1`n3`t871703047`t1`n4`t772848217`t1"
 $applicationTables = @('connection_check', 'pharmaceutical_form', 'route_of_administration', 'unit',
     'active_ingredient', 'dataset_version', 'source_document', 'medication_product', 'medication_source',
-    'medication_route', 'medication_active_ingredient', 'sample_medication_import')
+    'medication_route', 'medication_active_ingredient', 'sample_medication_import', 'medication_section_coverage',
+    'validation_record')
+# Tables added after the V1/V2 baseline that the incremental upgrade scenario rolls back and re-applies.
+$upgradeTables = @('sample_medication_import', 'medication_section_coverage', 'validation_record')
+if ($DataRepository -and -not $RunMaven) { throw '-DataRepository requires -RunMaven.' }
 if (-not $EvidenceDirectory) {
     $EvidenceDirectory = Join-Path ([Environment]::GetFolderPath('Desktop')) ("PharmAssist-SCRUM114-Evidence\" +
         (Get-Date -Format 'yyyy-MM-dd') + '-privsep-' + $prefix.Substring($prefix.Length - 12))
@@ -434,7 +443,13 @@ GRANT SELECT ON $schemaGrant.* TO 'pharmassist_app'@'%';
     Assert-Check ($migration.Logs -notmatch '(?i)tomcat|netty|undertow|web server|Started BackendApplication' -and
         ($migration.Ports -eq '{}' -or $migration.Ports -eq 'null')) 'Migrator process starts no web server and publishes no port'
     $history = Get-History
-    Assert-Check ($history -eq $expectedHistory) 'Flyway V1/V2/V2.1 succeeded with checksums 1238033334 / 270210483 / -1481248648'
+    Assert-Check ($history -eq $expectedHistory) 'Flyway V1/V2/V2.1/V3/V4 succeeded with checksums 1238033334 / 270210483 / -1481248648 / 871703047 / 772848217'
+    $v4Keys = (Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (@"
+SELECT
+ (SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$schema' AND TABLE_NAME='medication_product' AND INDEX_NAME='uq_medication_product_dataset_version' AND NON_UNIQUE=0),
+ (SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.KEY_COLUMN_USAGE WHERE CONSTRAINT_SCHEMA='$schema' AND TABLE_NAME='validation_record' AND CONSTRAINT_NAME='fk_validation_record_product_version' AND REFERENCED_TABLE_NAME='medication_product');
+"@)).Output.Trim()
+    Assert-Check ($v4Keys -eq "medication_id,dataset_version_id`tmedication_id,dataset_version_id") 'Restricted migrator creates the V4 unique index and composite dataset-version key without ALTER'
     Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql "REVOKE CREATE ON $schema.flyway_schema_history FROM 'pharmassist_migrator'@'%'" | Out-Null
     Assert-Denied 'pharmassist_migrator' $migratorPassword "UPDATE connection_check SET note='forbidden' WHERE id=-1" '1142' 'Migrator history UPDATE does not allow UPDATE on application tables'
     Assert-Denied 'pharmassist_migrator' $migratorPassword 'DELETE FROM connection_check WHERE id=-1' '1142' 'Migrator cannot DELETE application data'
@@ -479,7 +494,7 @@ GRANT SELECT ON $schemaGrant.* TO 'pharmassist_app'@'%';
     Assert-Check ((Invoke-RestMethod "$base/api/ping" -TimeoutSec 3).status -eq 'ok') 'Runtime /api/ping returns ok'
     $runtimeLogs = (Invoke-Docker -Arguments @('logs', $runtime)).Output
     Assert-Check ($runtimeLogs -notmatch 'Migrating schema|Successfully applied|Creating Schema History' -and
-        $runtimeLogs -match 'Successfully validated 3 migrations') 'Runtime only validates Flyway history read-only; it never migrates'
+        $runtimeLogs -match 'Successfully validated 5 migrations') 'Runtime only validates Flyway history read-only; it never migrates'
     $tls = (Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (
         "SELECT DISTINCT s.VARIABLE_VALUE FROM performance_schema.status_by_thread s JOIN performance_schema.threads t ON t.THREAD_ID=s.THREAD_ID WHERE t.PROCESSLIST_USER='pharmassist_app' AND s.VARIABLE_NAME='Ssl_version'")).Output.Trim()
     Assert-Check ($tls -match '^TLSv1\.[23]$') "Runtime sessions use verified TLS ($tls)"
@@ -546,23 +561,28 @@ FROM flyway_schema_history WHERE version='2';
         }
         Assert-Check ((Get-History) -eq $expectedHistory) ("History restored after the " + $fault.Name + ' probe')
     }
-    # ---- Incremental upgrade mirroring the live staging database (V1/V2 applied, V2.1 not yet applied).
-    # Local admin fault injection only: reproduce that state, prove the runtime refuses it, then apply V2.1
-    # with the same restricted migrator, unlocked only for the job, and restore the runtime grant.
-    Invoke-Sql -User 'root' -Password $rootPassword -Socket -Database $schema -Sql (
-        "REVOKE SELECT, INSERT, UPDATE, DELETE ON $schema.sample_medication_import FROM 'pharmassist_app'@'%'; DROP TABLE sample_medication_import; DELETE FROM flyway_schema_history WHERE version='2.1';") | Out-Null
+    # ---- Incremental upgrade mirroring the live staging database (V1/V2 applied; V2.1, V3 and V4 not yet applied).
+    # Local admin fault injection only: reproduce that state, prove the runtime refuses it, then apply V2.1-V4
+    # with the same restricted migrator, unlocked only for the job, and restore the runtime grants.
+    $rollback = (@($upgradeTables | ForEach-Object { "REVOKE SELECT, INSERT, UPDATE, DELETE ON $schema.$_ FROM 'pharmassist_app'@'%';" }) +
+        "DROP TABLE validation_record, medication_section_coverage, sample_medication_import;" +
+        "DROP INDEX uq_medication_product_dataset_version ON medication_product;" +
+        "DELETE FROM flyway_schema_history WHERE version IN ('2.1','3','4');") -join "`n"
+    Invoke-Sql -User 'root' -Password $rootPassword -Socket -Database $schema -Sql $rollback | Out-Null
     Assert-Check ((Get-History) -eq "1`t1238033334`t1`n2`t270210483`t1") 'Upgrade fixture reproduces a V1/V2-only staging database'
-    $beforeUpgrade = Start-Runtime 'runtime-before-v2-1' 'pharmassist_app' $appPassword -Publish
-    $null = Assert-RuntimeRejected $beforeUpgrade 'SCHEMA_NOT_READY' 'Runtime refuses to serve a V1/V2 database before V2.1 is applied'
-    $results.L1.Scenarios += 'pending V2.1 upgrade: SCHEMA_NOT_READY'
+    $beforeUpgrade = Start-Runtime 'runtime-before-upgrade' 'pharmassist_app' $appPassword -Publish
+    $null = Assert-RuntimeRejected $beforeUpgrade 'SCHEMA_NOT_READY' 'Runtime refuses to serve a V1/V2 database before V2.1, V3 and V4 are applied'
+    $results.L1.Scenarios += 'pending V2.1-V4 upgrade: SCHEMA_NOT_READY'
     Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql "ALTER USER 'pharmassist_migrator'@'%' ACCOUNT UNLOCK;" | Out-Null
-    $upgrade = Invoke-Migrator 'migrator-v2-1-upgrade' $migratorPassword
-    Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON $schema.sample_medication_import TO 'pharmassist_app'@'%'; ALTER USER 'pharmassist_migrator'@'%' ACCOUNT LOCK;") | Out-Null
+    $upgrade = Invoke-Migrator 'migrator-upgrade' $migratorPassword
+    Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql ((@($upgradeTables | ForEach-Object {
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON $schema.$_ TO 'pharmassist_app'@'%';" }) +
+        "ALTER USER 'pharmassist_migrator'@'%' ACCOUNT LOCK;") -join "`n") | Out-Null
     Assert-Check ($upgrade.Code -eq 0 -and $upgrade.Logs -match 'MIGRATION_COMPLETE' -and $upgrade.Logs -match 'to version "2\.1' -and
-        $upgrade.Logs -notmatch 'to version "(1|2) ' -and (Get-History) -eq $expectedHistory) 'Restricted migrator applies only V2.1 to a V1/V2 database; V1/V2 history is unchanged'
-    $afterUpgrade = Start-Runtime 'runtime-after-v2-1' 'pharmassist_app' $appPassword -Publish
-    Assert-Check ($null -ne (Wait-Healthy $afterUpgrade)) 'Runtime reports health UP after V2.1, the runtime grant and migrator re-lock'
+        $upgrade.Logs -match 'to version "3 ' -and $upgrade.Logs -match 'to version "4 ' -and
+        $upgrade.Logs -notmatch 'to version "(1|2) ' -and (Get-History) -eq $expectedHistory) 'Restricted migrator applies only V2.1, V3 and V4 to a V1/V2 database; V1/V2 history is unchanged'
+    $afterUpgrade = Start-Runtime 'runtime-after-upgrade' 'pharmassist_app' $appPassword -Publish
+    Assert-Check ($null -ne (Wait-Healthy $afterUpgrade)) 'Runtime reports health UP after V2.1-V4, the runtime grants and migrator re-lock'
 
     $results.L1.NoHttpDuringFailures = $true
     $results.L1.NegativeScenarios = $results.L1.Scenarios.Count
@@ -654,7 +674,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
                     $isolationTests += [int]$suite.tests
                     $lateOverrideTests += @($suite.testcase | Where-Object { $_.name -like 'dynamicRegistrarsCannotChangeVerifiedSettingsDuringActualRefresh*' }).Count
                 }
-                if ($suite.name -match '(DatabaseMigrationTest|SchemaCompatibilityTest)$') { $realDatabaseTests += [int]$suite.tests }
+                if ($suite.name -match '(DatabaseMigrationTest|SchemaCompatibilityTest|MedicationTraceabilityServiceTest)$') { $realDatabaseTests += [int]$suite.tests }
             }
             $totals.AddedTests = $totals.Tests - $totals.PreviousBaseline
             # Copy only reports produced during this run, never a leftover directory on a failed build.
@@ -677,6 +697,54 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
         Assert-Check ($mavenExit -eq 0 -and $fresh -and $logText -match 'BUILD SUCCESS' -and $totals.Tests -ge 302 -and
             $totals.Failures -eq 0 -and $totals.Errors -eq 0 -and $totals.Skipped -eq 0 -and $lateOverrideTests -gt 0) "Maven clean verify and fresh XML reports passed against the gated disposable 8.4 schema ($($results.MavenSummary))"
         $results.M1.Status = 'RESOLVED'
+
+        # ---- Optional SCRUM-111 acceptance on the same disposable test schema, which Maven has migrated.
+        if ($DataRepository) {
+            $importer = Join-Path $DataRepository 'source/sample_import/import_samples.py'
+            if (-not $Scrum119Samples) { $Scrum119Samples = Join-Path $DataRepository 'samples/scrum-119' }
+            $sampleFiles = @(Get-ChildItem -LiteralPath $Scrum119Samples -Filter 'S*.json' -ErrorAction SilentlyContinue |
+                Sort-Object Name | ForEach-Object { $_.FullName })
+            Assert-Check ((Test-Path -LiteralPath $importer) -and $sampleFiles.Count -eq 20) 'SCRUM-119 acceptance inputs: sample importer and 20 sample files found'
+            # The importer connects to 127.0.0.1 with DB_PORT/DB_NAME and the DB_USERNAME/DB_PASSWORD
+            # of the disposable test account set above. The server requires TLS for that account.
+            Set-TestEnvironment 'DB_PORT' $port
+            Set-TestEnvironment 'DB_NAME' $testSchema
+            Set-TestEnvironment 'PYTHONIOENCODING' 'utf-8'
+            $previousPreference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $importOutput = @(& python $importer @sampleFiles 2>&1 | ForEach-Object { $_.ToString() })
+                $importExit = $LASTEXITCODE
+                $backfillOutput = @(& python $importer --backfill-coverage @sampleFiles 2>&1 | ForEach-Object { $_.ToString() })
+                $backfillExit = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $previousPreference }
+            $importText = ($importOutput + $backfillOutput) -join "`n"
+            Assert-NoSecrets $importText 'the SCRUM-119 import output'
+            $importText | Set-Content -Encoding utf8 -LiteralPath (Join-Path $EvidenceDirectory 'scrum119-import.log')
+            Assert-Check ($importExit -eq 0 -and @($importOutput | Where-Object { $_ -match ': imported \(medication_id=\d+\)$' }).Count -eq 20) 'Sample importer writes the 20 SCRUM-119 products as DRAFT into the isolated test schema'
+            Assert-Check ($backfillExit -eq 0 -and @($backfillOutput | Where-Object { $_ -match ': coverage checked \(3 sections' }).Count -eq 20) 'Coverage backfill accepts all 20 SCRUM-119 samples'
+            $coverageRows = (Invoke-Sql -User 'pharmassist_test' -Password $testPassword -Database $testSchema -Sql 'SELECT COUNT(*) FROM medication_section_coverage').Output.Trim()
+            Assert-Check ($coverageRows -eq '60') 'Coverage backfill stores 60 section coverage rows'
+            $reviewSql = (Get-Content -Raw -LiteralPath (Join-Path $repository 'scripts/scrum-119-reviews.sql')) + "`nCOMMIT;"
+            $reviewed = (Invoke-Sql -User 'pharmassist_test' -Password $testPassword -Database $testSchema -Sql $reviewSql).Output.Trim()
+            Assert-Check ($reviewed -eq '20') 'Documented SCRUM-119 field reviews are recorded for 20 DRAFT products'
+            $acceptanceLog = Join-Path $EvidenceDirectory 'maven-scrum119-acceptance.log'
+            Push-Location $repository
+            try {
+                $previousPreference = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & cmd /c "cd /d `"$repository`" && .\mvnw.cmd -B -Dtest=Scrum119TraceabilityAcceptance test > `"$acceptanceLog`" 2>&1"
+                    $acceptanceExit = $LASTEXITCODE
+                } finally { $ErrorActionPreference = $previousPreference }
+            }
+            finally { Pop-Location }
+            $acceptanceText = Get-Content -Raw $acceptanceLog
+            Assert-NoSecrets $acceptanceText 'the SCRUM-119 acceptance Maven log'
+            Assert-Check ($acceptanceExit -eq 0 -and $acceptanceText -match 'BUILD SUCCESS' -and
+                $acceptanceText -match 'Tests run: 1, Failures: 0, Errors: 0, Skipped: 0') 'Scrum119TraceabilityAcceptance passes for all 20 samples on the isolated schema'
+            $results.Scrum119Acceptance = [ordered]@{ Status = 'PASSED'; Products = 20; CoverageRows = 60; ReviewedProducts = 20 }
+        }
     }
 
     foreach ($name in $containers) {
