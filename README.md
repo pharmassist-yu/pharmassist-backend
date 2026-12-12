@@ -1056,6 +1056,12 @@ promote or rewrite any source status, and requires **mandatory team reassessment
 - Exclude `IN_REVIEW`, `REJECTED` and `WITHDRAWN`.
 - A globally VERIFIED product does not bypass the separate all-components strength check above.
   Search visibility is not a claim that the entire DRAFT record or its clinical sections are verified.
+- Every stored `VERIFIED` above counts only under the SCRUM-111 review rule (see
+  [docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md)): the latest `validation_record` in
+  the product's dataset version that lists the key in `checked_fields` must be `APPROVED`. The keys
+  are `record`, `product_name`, `pharmaceutical_form` and `active_ingredients`. Without that
+  approval a VERIFIED record is excluded as `IN_REVIEW`, a DRAFT record with an unreviewed name,
+  form or ingredients is excluded, and an unreviewed ingredient's strength is withheld.
 
 Before production, reassess the DRAFT exception, capture the renewed team decision, and confirm
 the frontend contract. Missing clinical reviews must not be treated as completed by search access.
@@ -1074,26 +1080,33 @@ payload hashes and migration checksums remained unchanged. Shared lookup labels 
 follow the existing importer (for example, `supozituvar` → `suppository`); source statuses were
 not upgraded. Existing local MySQL 8.0/8.4 databases were not used or modified.
 
-**Verification (2026-12-12, local only).** On the isolated MySQL 8.4 fixture holding the 20
-imported samples: the search suites passed **117/117** (90 unit/controller, 27 real-MySQL
-integration), and a full `mvnw verify` passed **420/420** with 0 failures, errors or skips
-(the earlier 303 plus the 117 new). Coverage includes all 20 imported records, canonical
-strengths/forms, partial name/ingredient queries, Turkish characters and whitespace,
-deterministic sorting, duplicate prevention, same-name strength/form variants, visibility states,
-missing/partial strength, literal wildcard escaping, invalid inputs and safe database-failure
-responses. Test-only edge fixtures roll back; a readback after the full run confirmed the 20
-records, their statuses and payload hashes unchanged.
+Since SCRUM-111 the importer stores the samples as DRAFT with UNVERIFIED fields, and
+`scripts/scrum-119-reviews.sql` records the documented review that makes the name, form, route
+and ingredient fields VERIFIED.
 
-The integration class reuses `@IsolatedDatabaseTest` and its nonce/UUID/CA/manifest gate. It
-requires the original sample directory in `PHARMASSIST_SCRUM112_SAMPLES` and an adjacent
-`samples/importer-unit-codes.json` exported directly from the original importer's `unit()`/`UNITS`
-registry; canonicalization is not duplicated in the backend. After preparing that fresh disposable
-fixture and its existing test environment, targeted execution is:
+**SCRUM-111 compatibility verification (2026-12-12, local only).** After synchronizing with
+`main` at `1fb6ce8`, `verify-privilege-separation.ps1 -RunMaven -DataRepository` passed all
+**82 checks** on a fresh disposable MySQL **8.4.13** fixture. `mvnw clean verify` passed
+**403/403** tests, followed by **1/1** `Scrum119TraceabilityAcceptance` test and **30/30**
+`MedicationSearchAcceptance` tests, with zero failures, errors or skips. The run used the
+SCRUM-111 importer at data commit `23be343` and the 20 original samples at `35e0ae7`.
+All 20 reviewed products were searchable; the acceptance cases also verified missing approvals,
+superseding rejections and withholding unapproved ingredient strengths.
+
+`MedicationSearchUnitTest` needs no database and runs in every `mvnw verify`. The real-MySQL class
+`MedicationSearchAcceptance` follows the SCRUM-111 acceptance convention: its name does not match
+Surefire's default includes, so `mvnw clean verify` does not run it against the still-empty
+fixture schema. It reuses `@IsolatedDatabaseTest` and its nonce/UUID/CA/manifest gate, and its
+edge-case fixtures record their own `APPROVED` reviews. `verify-privilege-separation.ps1
+-DataRepository` runs it after the import, the coverage backfill, the documented reviews and
+`Scrum119TraceabilityAcceptance`. The script sets `PHARMASSIST_SCRUM112_SAMPLES` to the sample
+directory and `PHARMASSIST_IMPORTER_UNIT_CODES` to unit codes exported from the importer's
+`unit()`/`UNITS` registry, so canonicalization is not duplicated in the backend:
 
 ```powershell
-.\mvnw.cmd -B -ntp '-Dtest=MedicationSearchUnitTest,MedicationSearchIntegrationTest' test
+docker build -t pharmassist-backend:scrum112-privsep .
+powershell -NoProfile -File scripts/verify-privilege-separation.ps1 -Image pharmassist-backend:scrum112-privsep -RunMaven -DataRepository C:\path\to\pharmassist-data
 ```
 
-Do not point these tests at Azure, Render or an existing developer database. The verification in
-this task made no Azure/Render requests and ran no unrelated full regression, deployment or Git
-commit/push/merge operation.
+Do not point these tests at Azure, Render or an existing developer database. The verification
+used only freshly created local Docker resources and made no Azure or Render requests.

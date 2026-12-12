@@ -31,11 +31,15 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Reads the original SCRUM-119 samples imported by the unchanged SCRUM-110 importer. */
+/**
+ * Reads the 20 SCRUM-119 samples after the SCRUM-111 import and documented review
+ * (scripts/scrum-119-reviews.sql). Surefire's default includes do not match this class, so it runs
+ * only when named explicitly by scripts/verify-privilege-separation.ps1 -DataRepository.
+ */
 @IsolatedDatabaseTest
 @AutoConfigureMockMvc
 @Transactional
-class MedicationSearchIntegrationTest {
+class MedicationSearchAcceptance {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired MedicationSearchRepository repository;
@@ -49,9 +53,10 @@ class MedicationSearchIntegrationTest {
             files = paths.filter(path -> path.getFileName().toString().matches("S[0-9]+\\.json")).sorted().toList();
         }
         assertThat(files).hasSize(20);
-        // Exported by the unchanged importer's unit() function, not a second alias registry.
-        Map<String, String> canonicalUnits = JsonPath.parse(Files.readString(Path.of(source).getParent()
-                .resolve("importer-unit-codes.json"))).read("$");
+        // Exported by the importer's unit() function, not a second alias registry.
+        String unitCodes = System.getenv("PHARMASSIST_IMPORTER_UNIT_CODES");
+        assertThat(unitCodes).as("unit codes exported from the importer by the isolated fixture runner").isNotBlank();
+        Map<String, String> canonicalUnits = JsonPath.parse(Files.readString(Path.of(unitCodes))).read("$");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sample_medication_import", Integer.class)).isEqualTo(20);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM medication_product", Integer.class)).isEqualTo(20);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM medication_active_ingredient", Integer.class)).isEqualTo(29);
@@ -71,6 +76,11 @@ class MedicationSearchIntegrationTest {
             // The original importer shares case-folded form lookups, retaining the first display label.
             assertThat(product.get("form_name").toString().toLowerCase(Locale.ROOT))
                     .isEqualTo(original.read("$.pharmaceutical_form", String.class).toLowerCase(Locale.ROOT));
+            // The importer stores DRAFT/UNVERIFIED; the documented review sets the sample's own statuses.
+            assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM validation_record WHERE medication_id = ? AND outcome = 'APPROVED'
+                  AND JSON_CONTAINS(checked_fields, JSON_ARRAY('product_name', 'pharmaceutical_form', 'active_ingredients'))
+                """, Integer.class, product.get("medication_id"))).as(sampleId + ": documented review").isEqualTo(1);
             for (String field : List.of("validation_status", "name_status", "form_status", "route_status")) {
                 assertThat(product.get(field)).as(sampleId + ":" + field)
                         .isEqualTo(original.read("$.validation." + field, String.class));
@@ -191,7 +201,7 @@ class MedicationSearchIntegrationTest {
     }
 
     @Test
-    void centralizedVisibilityIncludesOnlyApprovedStatesAndDraftFields() throws Exception {
+    void centralizedVisibilityIncludesOnlyReviewedStatesAndDraftFields() throws Exception {
         fixture("Visibility verified", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
         fixture("Visibility draft", "DRAFT", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
         long unrelatedRoute = fixture("Visibility route", "DRAFT", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
@@ -207,6 +217,43 @@ class MedicationSearchIntegrationTest {
                 .containsExactlyInAnyOrder("Visibility verified", "Visibility draft", "Visibility route");
         assertThat(search("parasetamol", "activeIngredient", "relevance").<List<String>>read("$.items[*].name"))
                 .doesNotContain("Visibility rejected", "Visibility withdrawn", "Visibility ingredient", "Visibility absent");
+    }
+
+    @Test
+    void storedVerifiedStatusesWithoutAnApprovedReviewAreNotTrusted() throws Exception {
+        unreviewedFixture("Review missing verified", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
+        unreviewedFixture("Review missing draft", "DRAFT", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
+        long fieldsOnly = unreviewedFixture("Review missing record", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
+        review(fieldsOnly, "2026-12-11", "APPROVED", "product_name", "pharmaceutical_form", "active_ingredients");
+        long noIngredients = unreviewedFixture("Review missing ingredients", "DRAFT", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
+        review(noIngredients, "2026-12-11", "APPROVED", "product_name", "pharmaceutical_form");
+        assertThat((Integer) search("review missing", "name", "relevance").read("$.totalCount")).isZero();
+    }
+
+    @Test
+    void laterRejectionSupersedesAnEarlierApproval() throws Exception {
+        long draft = fixture("Review superseded draft", "DRAFT", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
+        review(draft, "2026-12-12", "REJECTED", "pharmaceutical_form");
+        long verified = fixture("Review superseded record", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
+        review(verified, "2026-12-12", "NEEDS_CORRECTION", "record");
+        long kept = fixture("Review superseded other", "DRAFT", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
+        review(kept, "2026-12-12", "REJECTED", "routes");
+        assertThat(search("review superseded", "name", "relevance").<List<String>>read("$.items[*].name"))
+                .containsExactly("Review superseded other");
+    }
+
+    @Test
+    void verifiedIngredientStrengthNeedsAnApprovedIngredientReview() throws Exception {
+        long recordOnly = unreviewedFixture("Strength unreviewed", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
+        review(recordOnly, "2026-12-11", "APPROVED", "record");
+        long rejected = fixture("Strength rejected", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED", "S01", true);
+        review(rejected, "2026-12-12", "REJECTED", "active_ingredients");
+        List<Map<String, Object>> items = search("strength", "name", "relevance").read("$.items");
+        assertThat(items).filteredOn(item -> List.of("Strength unreviewed", "Strength rejected").contains(item.get("name")))
+                .hasSize(2).allSatisfy(item -> {
+                    assertThat((List<?>) item.get("activeIngredients")).hasSize(1);
+                    assertThat(item).doesNotContainKey("strength");
+                });
     }
 
     @ParameterizedTest
@@ -307,7 +354,26 @@ class MedicationSearchIntegrationTest {
         return JsonPath.parse(mvc.perform(request).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
     }
 
+    /** A product whose stored statuses are backed by one documented APPROVED review of every field. */
     private long fixture(String name, String status, String nameStatus, String formStatus,
+            String ingredientStatus, String sourceSample, boolean withIngredients) {
+        long id = unreviewedFixture(name, status, nameStatus, formStatus, ingredientStatus, sourceSample, withIngredients);
+        review(id, "2026-12-11", "APPROVED", ALL_REVIEWED_FIELDS);
+        return id;
+    }
+
+    private static final String[] ALL_REVIEWED_FIELDS =
+            {"record", "product_name", "pharmaceutical_form", "routes", "active_ingredients"};
+
+    private void review(long medicationId, String date, String outcome, String... fields) {
+        jdbc.update("""
+            INSERT INTO validation_record (medication_id, dataset_version_id, reviewer, review_date, outcome, checked_fields)
+            SELECT medication_id, dataset_version_id, 'SCRUM-112 test', ?, ?, CAST(? AS JSON)
+            FROM medication_product WHERE medication_id = ?
+            """, date, outcome, JsonPath.parse(List.of(fields)).jsonString(), medicationId);
+    }
+
+    private long unreviewedFixture(String name, String status, String nameStatus, String formStatus,
             String ingredientStatus, String sourceSample, boolean withIngredients) {
         Map<String, Object> source = jdbc.queryForMap("""
             SELECT p.* FROM medication_product p JOIN sample_medication_import si ON si.medication_id=p.medication_id

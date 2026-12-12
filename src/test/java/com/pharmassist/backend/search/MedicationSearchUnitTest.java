@@ -240,6 +240,18 @@ class MedicationSearchUnitTest {
         assertThat(sorted(items, request)).extracting(Item::name).containsExactly("I\u0307laç", "İlaç");
     }
 
+    @Test
+    void storedVerifiedStatusesAreGatedByTheScrum111ReviewKeys() {
+        for (String key : List.of("record", "product_name", "pharmaceutical_form", "active_ingredients")) {
+            assertThat(MedicationSearchPolicy.PRODUCT_PREDICATE).contains("JSON_QUOTE('" + key + "')");
+        }
+        assertThat(MedicationSearchPolicy.PRODUCT_PREDICATE).doesNotContain("'routes'")
+                .contains("ORDER BY r.review_date DESC, r.validation_id DESC LIMIT 1")
+                .contains("r.dataset_version_id = p.dataset_version_id");
+        assertThat(MedicationSearchPolicy.INGREDIENT_STATUS).contains("JSON_QUOTE('active_ingredients')")
+                .contains("THEN 'UNVERIFIED'");
+    }
+
     @ParameterizedTest
     @MethodSource("strengthVerificationCases")
     void strengthRequiresANonemptySetOfExactlyVerifiedComponentStatuses(List<String> statuses, boolean expected) {

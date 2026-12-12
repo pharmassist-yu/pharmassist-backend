@@ -35,6 +35,8 @@ After the regular `mvnw clean verify` run has migrated the disposable test schem
    the sample reviewer. The records keep their overall DRAFT status. The script checks that the
    final query returns 20 before it commits.
 3. Runs `mvnw -Dtest=Scrum119TraceabilityAcceptance test` against the same fixture.
+4. Exports the importer's unit codes and runs `mvnw -Dtest=MedicationSearchAcceptance test`
+   (SCRUM-112), which checks that search applies the same review rules to the 20 samples.
 
 The fixture, the test account and all imported data are removed when the script ends. The
 importer and the Maven logs are saved in the evidence directory.

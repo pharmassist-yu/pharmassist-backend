@@ -744,6 +744,35 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
             Assert-Check ($acceptanceExit -eq 0 -and $acceptanceText -match 'BUILD SUCCESS' -and
                 $acceptanceText -match 'Tests run: 1, Failures: 0, Errors: 0, Skipped: 0') 'Scrum119TraceabilityAcceptance passes for all 20 samples on the isolated schema'
             $results.Scrum119Acceptance = [ordered]@{ Status = 'PASSED'; Products = 20; CoverageRows = 60; ReviewedProducts = 20 }
+
+            # SCRUM-112 search acceptance on the same reviewed samples. The unit codes come from the
+            # importer's own registry so that canonicalization is not duplicated in the backend.
+            $unitCodes = Join-Path $fixtureDirectory 'importer-unit-codes.json'
+            $previousPreference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $exportOutput = @(& python -I -c "import json, sys; sys.path.insert(0, sys.argv[1]); import import_samples as m; json.dump({k: m.unit(k)[0] for k in m.UNITS}, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False)" (Split-Path -Parent $importer) $unitCodes 2>&1 | ForEach-Object { $_.ToString() })
+                $exportExit = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $previousPreference }
+            Assert-Check ($exportExit -eq 0 -and (Test-Path -LiteralPath $unitCodes)) ('Importer unit codes exported for the search acceptance ' + ($exportOutput -join ' '))
+            Set-TestEnvironment 'PHARMASSIST_SCRUM112_SAMPLES' $Scrum119Samples
+            Set-TestEnvironment 'PHARMASSIST_IMPORTER_UNIT_CODES' $unitCodes
+            $searchLog = Join-Path $EvidenceDirectory 'maven-scrum112-search-acceptance.log'
+            Push-Location $repository
+            try {
+                $previousPreference = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & cmd /c "cd /d `"$repository`" && .\mvnw.cmd -B -Dtest=MedicationSearchAcceptance test > `"$searchLog`" 2>&1"
+                    $searchExit = $LASTEXITCODE
+                } finally { $ErrorActionPreference = $previousPreference }
+            }
+            finally { Pop-Location }
+            $searchText = Get-Content -Raw $searchLog
+            Assert-NoSecrets $searchText 'the SCRUM-112 search acceptance Maven log'
+            Assert-Check ($searchExit -eq 0 -and $searchText -match 'BUILD SUCCESS' -and
+                $searchText -match 'Tests run: 30, Failures: 0, Errors: 0, Skipped: 0') 'MedicationSearchAcceptance passes on the 20 reviewed samples under the SCRUM-111 review rules'
+            $results.Scrum112SearchAcceptance = [ordered]@{ Status = 'PASSED'; Tests = 30; SearchableProducts = 20 }
         }
     }
 
