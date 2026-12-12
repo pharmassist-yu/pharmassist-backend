@@ -39,7 +39,7 @@ class SchemaCompatibilityTest {
 	private static final List<String> APPLICATION_TABLES = List.of("connection_check", "pharmaceutical_form",
 			"route_of_administration", "unit", "active_ingredient", "dataset_version", "source_document",
 			"medication_product", "medication_source", "medication_route", "medication_active_ingredient",
-			"sample_medication_import");
+			"sample_medication_import", "medication_section_coverage", "validation_record");
 
 	@Autowired
 	private DataSource dataSource;
@@ -93,10 +93,12 @@ class SchemaCompatibilityTest {
 			assertThat(migration.getVersion().getVersion()).isEqualTo("2");
 			assertThat(migration.getChecksum()).isNotNull();
 		});
-		assertThat(flyway.info().applied()).anySatisfy(migration -> {
-			assertThat(migration.getVersion().getVersion()).isEqualTo("2.1");
-			assertThat(migration.getChecksum()).isNotNull();
-		});
+		for (String version : List.of("2.1", "3", "4")) {
+			assertThat(flyway.info().applied()).anySatisfy(migration -> {
+				assertThat(migration.getVersion().getVersion()).isEqualTo(version);
+				assertThat(migration.getChecksum()).isNotNull();
+			});
+		}
 		assertThat(jdbc.queryForList(historyQuery)).isEqualTo(before);
 	}
 
@@ -136,7 +138,10 @@ class SchemaCompatibilityTest {
 				Map.entry("medication_product", List.of("medication_id")),
 				Map.entry("medication_source", List.of("medication_id", "source_id")),
 				Map.entry("medication_route", List.of("medication_id", "route_id")),
-				Map.entry("medication_active_ingredient", List.of("medication_id", "ingredient_id")));
+				Map.entry("medication_active_ingredient", List.of("medication_id", "ingredient_id")),
+				Map.entry("sample_medication_import", List.of("dataset_version_id", "sample_id")),
+				Map.entry("medication_section_coverage", List.of("medication_id", "section")),
+				Map.entry("validation_record", List.of("validation_id")));
 		expected.forEach((table, columns) -> assertThat(jdbc.queryForList("""
 				SELECT column_name FROM information_schema.key_column_usage
 				WHERE constraint_schema = DATABASE() AND table_name = ? AND constraint_name = 'PRIMARY'
@@ -156,7 +161,8 @@ class SchemaCompatibilityTest {
 				"fk_medication_route_product_source", "fk_medication_ingredient_ingredient",
 				"fk_medication_ingredient_strength_unit", "fk_medication_ingredient_per_unit",
 				"fk_medication_ingredient_strength_basis", "fk_medication_ingredient_product_source",
-				"fk_medication_ingredient_dataset_version");
+				"fk_medication_ingredient_dataset_version", "fk_medication_section_coverage_product_source",
+				"fk_validation_record_product_version", "fk_validation_record_dataset_version");
 	}
 
 	@ParameterizedTest
@@ -226,7 +232,8 @@ class SchemaCompatibilityTest {
 				WHERE constraint_schema = DATABASE() AND constraint_type = 'CHECK'
 				""", String.class)).contains("ck_unit_factor_positive", "ck_medication_product_combination",
 				"ck_medication_product_verified_review", "ck_medication_ingredient_strength_positive",
-				"ck_medication_ingredient_denominator");
+				"ck_medication_ingredient_denominator", "ck_medication_section_coverage_source_section",
+				"ck_validation_record_reviewer", "ck_validation_record_checked_fields");
 		assertSqlRejected(() -> jdbc.update("UPDATE unit SET factor_to_base = 0 WHERE unit_id = ?", fixture.unitId()),
 				3819, "ck_unit_factor_positive");
 		assertSqlRejected(() -> jdbc.update("UPDATE medication_product SET is_combination = 2 WHERE medication_id = ?", fixture.productId()),

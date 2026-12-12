@@ -282,6 +282,9 @@ The fixture is created by `scripts/verify-privilege-separation.ps1 -RunMaven`, w
 disposable MySQL 8.4 container, a test schema and account, a synthetic CA and the manifest, runs
 `mvnw clean verify` and removes everything afterwards. Running `mvnw clean verify` without these
 inputs fails the database tests by design. Configuration and MVC tests do not need a database.
+Add `-DataRepository <pharmassist-data checkout>` to also import the SCRUM-119 samples into the
+disposable schema and run the SCRUM-111 acceptance test
+([docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md)).
 
 ### SCRUM-114: isolated MySQL 8.4 compatibility validation
 
@@ -492,6 +495,31 @@ normalized strength against its units. These checks depend on multiple rows.
 
 V2 creates empty tables. Medication import, API endpoints, optional package and synonym tables,
 and the full risk and review schemas are separate work.
+
+### Source traceability and verification (SCRUM-110, SCRUM-111)
+
+- V2.1 adds `sample_medication_import`, which the sample importer in the data repository uses to
+  track each imported sample per dataset version.
+- V3 adds `medication_section_coverage` (P-12a Section 3.12). Its status separates a section that
+  was not processed (`NOT_EXTRACTED`) from a section that was read and states nothing relevant
+  (`NONE_DOCUMENTED`).
+- V4 adds `validation_record` (P-12a Section 3.13), the documented review history. A composite
+  foreign key ties each review to the dataset version of the product it reviews. V4 creates the
+  required unique index with `CREATE INDEX` and declares its keys in `CREATE TABLE`, so the
+  controlled migrator applies it with its existing `CREATE`, `INDEX` and `REFERENCES` privileges.
+  Neither the migrator nor the runtime account needs `ALTER`.
+- After V3 and V4, the runtime account needs `SELECT, INSERT, UPDATE, DELETE` on
+  `medication_section_coverage` and `validation_record`, like the other application tables.
+
+New products default to `DRAFT` and their fields to `UNVERIFIED`. `MedicationTraceabilityService`
+returns a product's source documents, field and section statuses, and review history. A stored
+verified status is returned only when the latest matching review is `APPROVED`. See
+[docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md) for the review keys and the
+SCRUM-119 acceptance test.
+
+V4 was revised on the SCRUM-111 branch before it reached `main` or any shared database: it now
+includes the composite key that an earlier branch-only V5 added with `ALTER TABLE`. A local
+development database that applied the earlier V4/V5 fails Flyway validation and must be recreated.
 
 ## Cloud database decision and historical comparison
 
@@ -849,6 +877,30 @@ The app grant on `sample_medication_import` follows the same pattern as every ot
 table (full DML). Which component performs the sample import is outside SCRUM-114; narrow this
 grant if the team decides the runtime only reads it.
 
+### 7. V3/V4 staging upgrade (SCRUM-111)
+
+SCRUM-111 adds `V3__create_medication_section_coverage.sql` and `V4__create_validation_record.sql`.
+Both run under the controlled migration process with the existing migrator privileges
+(`SELECT, INSERT, CREATE, INDEX, REFERENCES` plus history-only `UPDATE`). V4 creates its unique
+index with `CREATE INDEX` and declares its foreign keys in `CREATE TABLE`, so it needs no `ALTER`.
+The runtime account gains only table DML on the two new tables. The upgrade follows the steps of
+section 6, with these values:
+
+| Step | Change for V3/V4 |
+|---|---|
+| 2 | History is V1/V2/V2.1, all `success=1`. If V2.1 is still missing, the same job applies V2.1, V3 and V4 in order |
+| 4 | The migrator log shows migrations to versions `3` and `4` (and `2.1` if it was pending) and none to `1` or `2` |
+| 5 | V3 checksum `871703047`, V4 checksum `772848217`; 14 application tables. Then `GRANT SELECT, INSERT, UPDATE, DELETE` on `pharmassist_staging.medication_section_coverage` and `pharmassist_staging.validation_record` to `'pharmassist_app'@'%'`. `SHOW GRANTS` lists 14 table DML grants plus `SELECT` on `flyway_schema_history` |
+| 7 | Startup log shows `Successfully validated 5 migrations` |
+
+**Local verification (2026-12-12).** After merging `main` into the SCRUM-111 branch, on official
+MySQL 8.4 only: `verify-privilege-separation.ps1 -RunMaven -DataRepository …` passed **80/80** checks.
+These include a V1/V2 → V2.1/V3/V4 upgrade with the restricted migrator, 56 runtime DML grants,
+Maven `clean verify` with **312** tests (0 failures, errors or skips) and the SCRUM-119 acceptance
+test on the disposable schema (see [docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md)).
+`verify-staging.ps1` passed **32/32** checks, including Flyway V1/V2/V2.1/V3/V4 and 57 runtime
+table grants (56 DML plus history `SELECT`). No Azure connection was made.
+
 ### Sources for the historical comparison (official provider pages)
 
 - Render – Deploy MySQL: <https://render.com/docs/deploy-mysql>
@@ -993,8 +1045,9 @@ implemented by this endpoint.
 ### Temporary visibility decision and real-data verification
 
 **Team-leader approval:** the temporary exception below was approved as communicated in the
-SCRUM-112 implementation request. It is centralized in `MedicationSearchPolicy`, does not
-promote or rewrite any source status, and requires **mandatory team reassessment before production**:
+SCRUM-112 implementation request. It is centralized in `MedicationCatalogRules`, shared by
+search and details, does not promote or rewrite any source status, and requires
+**mandatory team reassessment before production**:
 
 - Include globally `VERIFIED` products.
 - Include `DRAFT` only with VERIFIED product name and form, at least one ingredient, and every
@@ -1004,6 +1057,12 @@ promote or rewrite any source status, and requires **mandatory team reassessment
 - Exclude `IN_REVIEW`, `REJECTED` and `WITHDRAWN`.
 - A globally VERIFIED product does not bypass the separate all-components strength check above.
   Search visibility is not a claim that the entire DRAFT record or its clinical sections are verified.
+- Every stored `VERIFIED` above counts only under the SCRUM-111 review rule (see
+  [docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md)): the latest `validation_record` in
+  the product's dataset version that lists the key in `checked_fields` must be `APPROVED`. The keys
+  are `record`, `product_name`, `pharmaceutical_form` and `active_ingredients`. Without that
+  approval a VERIFIED record is excluded as `IN_REVIEW`, a DRAFT record with an unreviewed name,
+  form or ingredients is excluded, and an unreviewed ingredient's strength is withheld.
 
 Before production, reassess the DRAFT exception, capture the renewed team decision, and confirm
 the frontend contract. Missing clinical reviews must not be treated as completed by search access.
@@ -1022,35 +1081,43 @@ payload hashes and migration checksums remained unchanged. Shared lookup labels 
 follow the existing importer (for example, `supozituvar` → `suppository`); source statuses were
 not upgraded. Existing local MySQL 8.0/8.4 databases were not used or modified.
 
-**Verification (2026-12-12, local only).** On the isolated MySQL 8.4 fixture holding the 20
-imported samples: the search suites passed **117/117** (90 unit/controller, 27 real-MySQL
-integration), and a full `mvnw verify` passed **420/420** with 0 failures, errors or skips
-(the earlier 303 plus the 117 new). Coverage includes all 20 imported records, canonical
-strengths/forms, partial name/ingredient queries, Turkish characters and whitespace,
-deterministic sorting, duplicate prevention, same-name strength/form variants, visibility states,
-missing/partial strength, literal wildcard escaping, invalid inputs and safe database-failure
-responses. Test-only edge fixtures roll back; a readback after the full run confirmed the 20
-records, their statuses and payload hashes unchanged.
+Since SCRUM-111 the importer stores the samples as DRAFT with UNVERIFIED fields, and
+`scripts/scrum-119-reviews.sql` records the documented review that makes the name, form, route
+and ingredient fields VERIFIED.
 
-The integration class reuses `@IsolatedDatabaseTest` and its nonce/UUID/CA/manifest gate. It
-requires the original sample directory in `PHARMASSIST_SCRUM112_SAMPLES` and an adjacent
-`samples/importer-unit-codes.json` exported directly from the original importer's `unit()`/`UNITS`
-registry; canonicalization is not duplicated in the backend. After preparing that fresh disposable
-fixture and its existing test environment, targeted execution is:
+**SCRUM-111 compatibility verification (2026-12-12, local only).** After synchronizing with
+`main` at `1fb6ce8`, `verify-privilege-separation.ps1 -RunMaven -DataRepository` passed all
+**82 checks** on a fresh disposable MySQL **8.4.13** fixture. `mvnw clean verify` passed
+**403/403** tests, followed by **1/1** `Scrum119TraceabilityAcceptance` test and **30/30**
+`MedicationSearchAcceptance` tests, with zero failures, errors or skips. The run used the
+SCRUM-111 importer at data commit `23be343` and the 20 original samples at `35e0ae7`.
+All 20 reviewed products were searchable; the acceptance cases also verified missing approvals,
+superseding rejections and withholding unapproved ingredient strengths.
+
+`MedicationSearchUnitTest` needs no database and runs in every `mvnw verify`. The real-MySQL class
+`MedicationSearchAcceptance` follows the SCRUM-111 acceptance convention: its name does not match
+Surefire's default includes, so `mvnw clean verify` does not run it against the still-empty
+fixture schema. It reuses `@IsolatedDatabaseTest` and its nonce/UUID/CA/manifest gate, and its
+edge-case fixtures record their own `APPROVED` reviews. `verify-privilege-separation.ps1
+-DataRepository` runs it after the import, the coverage backfill, the documented reviews and
+`Scrum119TraceabilityAcceptance`. The script sets `PHARMASSIST_SCRUM112_SAMPLES` to the sample
+directory and `PHARMASSIST_IMPORTER_UNIT_CODES` to unit codes exported from the importer's
+`unit()`/`UNITS` registry, so canonicalization is not duplicated in the backend:
 
 ```powershell
-.\mvnw.cmd -B -ntp '-Dtest=MedicationSearchUnitTest,MedicationSearchIntegrationTest' test
+docker build -t pharmassist-backend:scrum112-privsep .
+powershell -NoProfile -File scripts/verify-privilege-separation.ps1 -Image pharmassist-backend:scrum112-privsep -RunMaven -DataRepository C:\path\to\pharmassist-data
 ```
 
-Do not point these tests at Azure, Render or an existing developer database. The verification made
-no Azure or Render requests.
+Do not point these tests at Azure, Render or an existing developer database. The verification
+used only freshly created local Docker resources and made no Azure or Render requests.
 
 ## Medication details (SCRUM-113 / P-32a)
 
 `GET /api/medications/{id}` returns one medication for the client's details screen. `id` is the
 `items[].id` value returned by search (the database `medication_id`, as a string). It reads the
-existing V2 tables through `JdbcTemplate`; no migration was added. The contract mirrors the client
-mock's `MedicationDetails` type at
+existing catalogue and review tables through `JdbcTemplate`; no migration was added. The contract
+mirrors the client mock's `MedicationDetails` type at
 [`098f492`](https://github.com/pharmassist-yu/pharmassist-client/blob/098f492ab10c6fe09ea962603eedc30de2830b8c/src/services/medicationDetails.ts)
 and is **provisional**: the frontend will adapt to it.
 
@@ -1077,18 +1144,21 @@ and is **provisional**: the frontend will adapt to it.
 
 | Field | Source and rule |
 |---|---|
-| `verificationStatus` | `verified` only for a `VERIFIED` product; `DRAFT` stays `unverified` even when visible |
-| `fieldVerification` | Product name/form/route statuses. `VERIFIED` → `verified`; `UNVERIFIED` and `AMBIGUOUS` → `unverified`; no route row → `missing` |
-| `activeIngredients[]` | Every ingredient with its own strength (same format as search) and status. Unlike search, an unverified strength is returned, labelled by its own status |
+| `verificationStatus` | `verified` only for a `VERIFIED` product backed by an approved `record` review; `DRAFT` stays `unverified` even when visible |
+| `fieldVerification` | Effective product name/form/route statuses under SCRUM-111: stored `VERIFIED` needs the latest matching field review in the product's dataset version to be `APPROVED`. Without it, `VERIFIED` is reported as `unverified`; no route row is `missing` |
+| `activeIngredients[]` | Every ingredient with its own strength (same format as search) and effective status. A stored `VERIFIED` relation requires an approved `active_ingredients` review. Unlike search, an unverified strength is returned, labelled by its own status |
 | `routeOfAdministration` | `route_of_administration.name_tr` as stored (imported data holds codes such as `ORAL`); several routes are joined with `, `; `null` when none |
 | Clinical fields | `overview`, `dosage`, `commonSideEffects`, `precautions` are `null` and `tags` is `[]`: the schema holds no such content and nothing is generated |
 | `sources[]` | Current (non-superseded) documents, KÜB first. `SMPC_KUB` → `KÜB`, `PIL_KT` → `KT`; `lastUpdated` = document version date; `url` is an additional field |
 | `sources[].publisher` | `TİTCK` only when the URL host is `titck.gov.tr` or a subdomain; otherwise omitted |
-| `sources[].verificationStatus` | Always `unverified`: V2 stores no per-document review. Switch to record-based status when SCRUM-111 (V3/V4) is merged |
+| `sources[].verificationStatus` | Always `unverified`: SCRUM-111 reviews product fields without per-document approval evidence or a review-to-source link. Product approval, document dates and publisher identity do not verify a source document |
 
 Visibility reuses the temporary search policy (now `MedicationCatalogRules`, shared by both
-endpoints), so every search result opens and hidden records stay hidden. Errors use the search
-shape (`code`, `message`, `parameter`, `reason`):
+endpoints), preserving SCRUM-112's review-backed visibility and strength rules. A later `REJECTED`
+or `NEEDS_CORRECTION` review supersedes an approval for the same field; reviews of other fields
+do not change it. Ties on review date use the latest validation ID. Details reads run in a
+read-only transaction so product and ingredient statuses use a consistent snapshot.
+Errors use the search shape (`code`, `message`, `parameter`, `reason`):
 
 | Case | HTTP | `code` |
 |---|---|---|
@@ -1096,14 +1166,28 @@ shape (`code`, `message`, `parameter`, `reason`):
 | No record, or a record outside the visibility policy (`IN_REVIEW`, `REJECTED`, `WITHDRAWN`, DRAFT with unverified required fields) | 404 | `MEDICATION_NOT_FOUND` |
 | Database failure | 503 | `DETAILS_UNAVAILABLE` (fixed message, no SQL details) |
 
-**Verification (2026-12-12, local only).** On the same isolated MySQL 8.4 fixture with the 20
-imported SCRUM-119 samples: `MedicationDetailsIntegrationTest` (13) compares every sample's name,
-form, route, ingredients, strengths, statuses and both TİTCK sources with the original JSON, checks
-the 7 combinations, search-to-details ID round trips, missing versus unverified fields, hidden
-statuses, superseded sources, foreign-host publishers and 400/404 errors. `MedicationDetailsUnitTest`
-(39) covers ID parsing, status mapping, publisher rules, the shared strength format, explicit nulls
-and the safe 503. Run them with the search tests through the same fixture:
+`MedicationDetailsUnitTest` covers ID parsing, status mapping, publisher rules, the shared strength
+format, explicit nulls and safe errors without a database. `MedicationDetailsAcceptance` follows
+the same isolated-test convention as search: it runs explicitly after importing the 20 SCRUM-119
+samples, coverage backfill and `scrum-119-reviews.sql`, following traceability and search acceptance.
+It reads the sample directory from `PHARMASSIST_SCRUM112_SAMPLES` and canonical unit codes from
+`PHARMASSIST_IMPORTER_UNIT_CODES`, both set by the fixture script. Its synthetic fixtures create
+their own reviews and roll back after each test.
+
+**SCRUM-111/112 compatibility verification (2026-12-12, local only).** After merging `main`
+at `2000b52` and resolving the README and search-policy conflicts, the isolated MySQL **8.4.13**
+runner passed **83/83 checks**. `mvnw clean verify` passed **443/443** tests, including **91**
+search and **40** details unit/controller tests. The subsequent acceptance runs passed
+**1/1** traceability, **30/30** search and **22/22** details tests, with zero failures, errors
+or skips. The 20 original samples at data commit `35e0ae7` were imported using the SCRUM-111
+importer at `23be343` and reviewed through `scrum-119-reviews.sql`.
+The details regressions cover missing and rejected approvals, per-field review ordering,
+search/details visibility agreement, unverified ingredient strengths and source documents that
+remain unverified despite product approval. The unit suite also verifies safe 503 responses
+when opening a database transaction fails. The runner removed its temporary resources and
+made no Azure or Render requests.
 
 ```powershell
-.\mvnw.cmd -B -ntp '-Dtest=MedicationDetails*Test,MedicationSearch*Test' test
+docker build -t pharmassist-backend:scrum113-privsep .
+powershell -NoProfile -File scripts/verify-privilege-separation.ps1 -Image pharmassist-backend:scrum113-privsep -RunMaven -DataRepository C:\path\to\pharmassist-data -Scrum119Samples C:\path\to\scrum-119
 ```

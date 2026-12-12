@@ -68,6 +68,19 @@ class DatabaseMigrationTest {
 		assertThat(tables).isEqualTo(1);
 	}
 
+	@Test
+	void traceabilityMigrationsAreApplied() {
+		assertMigrationSucceeded("3");
+		assertMigrationSucceeded("4");
+
+		Integer versionKeys = jdbcTemplate.queryForObject("""
+				SELECT COUNT(*) FROM information_schema.referential_constraints
+				WHERE constraint_schema = DATABASE()
+				  AND constraint_name = 'fk_validation_record_product_version'
+				""", Integer.class);
+		assertThat(versionKeys).isEqualTo(1);
+	}
+
 	private void assertMigrationSucceeded(String version) {
 		assertThat(flyway.info().applied()).anySatisfy((MigrationInfo migration) -> {
 			assertThat(migration.getVersion()).isNotNull();

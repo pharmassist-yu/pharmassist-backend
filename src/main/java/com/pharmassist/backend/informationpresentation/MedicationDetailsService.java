@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import com.pharmassist.backend.informationpresentation.MedicationDetailsResponse.ActiveIngredient;
 import com.pharmassist.backend.informationpresentation.MedicationDetailsResponse.FieldVerification;
 import com.pharmassist.backend.informationpresentation.MedicationDetailsResponse.Source;
@@ -28,6 +29,7 @@ class MedicationDetailsService {
         return raw != null && ID.matcher(raw).matches() ? Optional.of(Long.parseLong(raw)) : Optional.empty();
     }
 
+    @Transactional(readOnly = true)
     Optional<MedicationDetailsResponse> find(long id) {
         return repository.findVisibleProduct(id).map(product -> {
             List<ActiveIngredient> ingredients = repository.ingredients(id).stream()
@@ -44,12 +46,12 @@ class MedicationDetailsService {
         });
     }
 
-    /** Only a fully reviewed product is verified overall; DRAFT stays unverified even when visible. */
+    /** The repository gates VERIFIED records with an approved record review; DRAFT stays unverified. */
     static String overall(String validationStatus) {
         return "VERIFIED".equals(validationStatus) ? VERIFIED : UNVERIFIED;
     }
 
-    /** VERIFIED stays verified; UNVERIFIED and AMBIGUOUS are both shown as unverified; no value is missing. */
+    /** Map effective review-backed statuses to the client vocabulary; absent values are missing. */
     static String field(String status) {
         if (status == null) {
             return MISSING;
@@ -57,7 +59,8 @@ class MedicationDetailsService {
         return "VERIFIED".equals(status) ? VERIFIED : UNVERIFIED;
     }
 
-    // V2 stores no per-document review; sources stay unverified until SCRUM-111 provides one.
+    // SCRUM-111 reviews product fields, without a source_id or per-document approval outcome.
+    // A product review or a document date cannot establish that a source document is verified.
     private static Source source(MedicationDetailsRepository.SourceRow row) {
         return new Source(Long.toString(row.id()), row.title(), publisher(row.url()), documentType(row.documentType()),
                 row.versionDate() == null ? null : row.versionDate().toString(), row.url(), UNVERIFIED);

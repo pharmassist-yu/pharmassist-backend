@@ -20,6 +20,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.CannotCreateTransactionException;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Pure contract checks; no Spring context, datasource, fixture or network is used. */
@@ -118,6 +119,20 @@ class MedicationDetailsUnitTest {
                 .perform(get("/api/medications/{id}", "5")).andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value("DETAILS_UNAVAILABLE"))
                 .andExpect(content().string(not(containsString("synthetic internal SQL detail"))));
+    }
+
+    @Test
+    void transactionStartupFailureReturnsUnavailableWithoutInternalConnectionDetails() throws Exception {
+        MedicationDetailsService failing = new MedicationDetailsService(null) {
+            @Override
+            Optional<MedicationDetailsResponse> find(long id) {
+                throw new CannotCreateTransactionException("synthetic internal connection detail");
+            }
+        };
+        MockMvcBuilders.standaloneSetup(new MedicationDetailsController(failing)).build()
+                .perform(get("/api/medications/{id}", "5")).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("DETAILS_UNAVAILABLE"))
+                .andExpect(content().string(not(containsString("synthetic internal connection detail"))));
     }
 
     private static MedicationDetailsService stub(Optional<MedicationDetailsResponse> result) {

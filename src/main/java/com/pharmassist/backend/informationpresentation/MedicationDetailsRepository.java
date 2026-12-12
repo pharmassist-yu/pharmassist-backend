@@ -7,26 +7,29 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import com.pharmassist.backend.medication.MedicationCatalogRules;
 
-/** Read-only, parameterized queries over the V2 medication tables. */
+/** Read-only, parameterized queries over medication data and SCRUM-111 review evidence. */
 @Repository
 class MedicationDetailsRepository {
     private static final String PRODUCT = """
-        SELECT p.medication_id, p.product_name, p.validation_status, p.name_status, p.form_status,
-               p.route_status, f.name_tr AS form_name
+        SELECT p.medication_id, p.product_name, %s AS validation_status, %s AS name_status,
+               %s AS form_status, %s AS route_status, f.name_tr AS form_name
         FROM medication_product p
         JOIN pharmaceutical_form f ON f.form_id = p.form_id
         WHERE p.medication_id = ? AND
-        """ + MedicationCatalogRules.VISIBLE_PRODUCT;
+        """.formatted(MedicationCatalogRules.VALIDATION_STATUS, MedicationCatalogRules.NAME_STATUS,
+                MedicationCatalogRules.FORM_STATUS, MedicationCatalogRules.ROUTE_STATUS)
+            + MedicationCatalogRules.VISIBLE_PRODUCT;
     private static final String INGREDIENTS = """
         SELECT a.name_tr, i.strength_value, su.code AS strength_unit, i.per_value, pu.code AS per_unit,
-               i.concentration_basis, i.verification_status
+               i.concentration_basis, %s AS verification_status
         FROM medication_active_ingredient i
+        JOIN medication_product p ON p.medication_id = i.medication_id
         JOIN active_ingredient a ON a.ingredient_id = i.ingredient_id
         JOIN unit su ON su.unit_id = i.strength_unit_id
         LEFT JOIN unit pu ON pu.unit_id = i.per_unit_id
         WHERE i.medication_id = ?
         ORDER BY i.ingredient_id
-        """;
+        """.formatted(MedicationCatalogRules.INGREDIENT_STATUS);
     private static final String ROUTES = """
         SELECT r.name_tr
         FROM medication_route mr

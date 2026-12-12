@@ -26,11 +26,15 @@ import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Reads the 20 original SCRUM-119 samples imported by the unchanged SCRUM-110 importer. */
+/**
+ * Reads the 20 SCRUM-119 samples after import and the documented SCRUM-111 field reviews.
+ * Named explicitly by the isolated fixture runner after MedicationSearchAcceptance; the class
+ * does not match Surefire's default includes during the initial clean verify on the empty schema.
+ */
 @IsolatedDatabaseTest
 @AutoConfigureMockMvc
 @Transactional
-class MedicationDetailsIntegrationTest {
+class MedicationDetailsAcceptance {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
 
@@ -43,8 +47,9 @@ class MedicationDetailsIntegrationTest {
             files = paths.filter(path -> path.getFileName().toString().matches("S[0-9]+\\.json")).sorted().toList();
         }
         assertThat(files).hasSize(20);
-        Map<String, String> units = JsonPath.parse(Files.readString(Path.of(samples).getParent()
-                .resolve("importer-unit-codes.json"))).read("$");
+        String unitCodes = System.getenv("PHARMASSIST_IMPORTER_UNIT_CODES");
+        assertThat(unitCodes).as("unit codes exported from the importer by the isolated fixture runner").isNotBlank();
+        Map<String, String> units = JsonPath.parse(Files.readString(Path.of(unitCodes))).read("$");
         int combinations = 0;
         for (Path file : files) {
             DocumentContext original = JsonPath.parse(Files.readString(file));
@@ -128,8 +133,7 @@ class MedicationDetailsIntegrationTest {
         assertThat(details.<String>read("$.fieldVerification.routeOfAdministration")).isEqualTo("missing");
         assertThat(details.<String>read("$.fieldVerification.name")).isEqualTo("verified");
 
-        jdbc.update("INSERT INTO medication_route SELECT ?, route_id, source_id, source_section FROM medication_route "
-                + "WHERE medication_id=(SELECT medication_id FROM sample_medication_import WHERE sample_id='S01')", id);
+        copyRoutes(id);
         jdbc.update("UPDATE medication_product SET route_status='AMBIGUOUS' WHERE medication_id=?", id);
         details = details(id);
         assertThat(details.<String>read("$.routeOfAdministration")).isEqualTo("ORAL");
@@ -160,6 +164,99 @@ class MedicationDetailsIntegrationTest {
     void draftWithAnUnverifiedRequiredFieldIsNotFound() throws Exception {
         notFound(fixture("Details draft name", "DRAFT", "UNVERIFIED", "VERIFIED", "VERIFIED"));
         notFound(fixture("Details draft ingredient", "DRAFT", "VERIFIED", "VERIFIED", "AMBIGUOUS"));
+    }
+
+    @Test
+    void storedVerifiedRecordNeedsItsOwnApprovedReview() throws Exception {
+        long id = unreviewedFixture("Details record approval", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED");
+        notFoundInSearchAndDetails(id);
+        review(id, "2026-12-11", "APPROVED", "product_name", "pharmaceutical_form", "routes", "active_ingredients");
+        notFoundInSearchAndDetails(id);
+        review(id, "2026-12-11", "APPROVED", "record");
+        assertThat(details(id).<String>read("$.verificationStatus")).isEqualTo("verified");
+        assertThat(search("details record approval").<List<String>>read("$.items[*].id")).containsExactly(Long.toString(id));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"product_name", "pharmaceutical_form", "active_ingredients"})
+    void draftRequiresApprovalOfEveryRequiredFieldAndLaterRejectionHidesIt(String field) throws Exception {
+        long id = unreviewedFixture("Details draft review", "DRAFT", "VERIFIED", "VERIFIED", "VERIFIED");
+        String[] otherFields = List.of(ALL_REVIEWED_FIELDS).stream().filter(value -> !field.equals(value)).toArray(String[]::new);
+        review(id, "2026-12-11", "APPROVED", otherFields);
+        notFoundInSearchAndDetails(id);
+        review(id, "2026-12-11", "APPROVED", field);
+        assertThat(details(id).<String>read("$.verificationStatus")).isEqualTo("unverified");
+        review(id, "2026-12-12", "REJECTED", field);
+        notFoundInSearchAndDetails(id);
+    }
+
+    @Test
+    void recordApprovalDoesNotApproveStoredVerifiedFieldsOrIngredientStrengths() throws Exception {
+        long id = unreviewedFixture("Details fields without review", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED");
+        copyRoutes(id);
+        review(id, "2026-12-11", "APPROVED", "record");
+        DocumentContext details = details(id);
+        assertThat(details.<String>read("$.verificationStatus")).isEqualTo("verified");
+        assertUnverifiedFieldsAndIngredient(details);
+        assertThat(search("details fields without review").<List<Map<String, Object>>>read("$.items"))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.get("id")).isEqualTo(Long.toString(id));
+                    assertThat(item).doesNotContainKey("strength");
+                });
+    }
+
+    @Test
+    void laterFieldRejectionsDowngradeTheirStatusesWithoutHidingAnApprovedRecord() throws Exception {
+        long id = fixture("Details field rejections", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED");
+        copyRoutes(id);
+        review(id, "2026-12-12", "REJECTED", "product_name", "pharmaceutical_form", "routes", "active_ingredients");
+        DocumentContext details = details(id);
+        assertThat(details.<String>read("$.verificationStatus")).isEqualTo("verified");
+        assertUnverifiedFieldsAndIngredient(details);
+    }
+
+    @Test
+    void sameDayReviewsUseTheLatestIdForEachReviewedField() throws Exception {
+        long id = fixture("Details same day reviews", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED");
+        review(id, "2026-12-11", "REJECTED", "product_name", "active_ingredients");
+        DocumentContext rejected = details(id);
+        assertThat(rejected.<String>read("$.fieldVerification.name")).isEqualTo("unverified");
+        assertThat(rejected.<List<String>>read("$.activeIngredients[*].verificationStatus")).containsExactly("unverified");
+
+        review(id, "2026-12-11", "APPROVED", "active_ingredients");
+        DocumentContext restoredIngredient = details(id);
+        assertThat(restoredIngredient.<List<String>>read("$.activeIngredients[*].verificationStatus")).containsExactly("verified");
+        assertThat(restoredIngredient.<String>read("$.fieldVerification.name")).isEqualTo("unverified");
+        assertThat(restoredIngredient.<String>read("$.fieldVerification.pharmaceuticalForm")).isEqualTo("verified");
+
+        review(id, "2026-12-11", "NEEDS_CORRECTION", "record");
+        notFound(id);
+        review(id, "2026-12-11", "APPROVED", "record");
+        assertThat(details(id).<String>read("$.fieldVerification.name")).isEqualTo("unverified");
+    }
+
+    @Test
+    void reviewDateTakesPriorityOverInsertionOrder() throws Exception {
+        long id = fixture("Details review date", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED");
+        review(id, "2026-12-10", "REJECTED", ALL_REVIEWED_FIELDS);
+        assertThat(details(id).<String>read("$.fieldVerification.name")).isEqualTo("verified");
+        review(id, "2026-12-12", "REJECTED", "record");
+        review(id, "2026-12-11", "APPROVED", "record");
+        notFound(id);
+    }
+
+    @Test
+    void recordAndFieldApprovalsDoNotClaimPerDocumentVerification() throws Exception {
+        long id = fixture("Details source evidence", "VERIFIED", "VERIFIED", "VERIFIED", "VERIFIED");
+        DocumentContext details = details(id);
+        assertThat(details.<String>read("$.verificationStatus")).isEqualTo("verified");
+        assertThat(details.<Map<String, String>>read("$.fieldVerification"))
+                .containsEntry("name", "verified").containsEntry("pharmaceuticalForm", "verified");
+        assertThat(details.<List<Map<String, Object>>>read("$.sources")).hasSize(2).allSatisfy(source -> {
+            assertThat(source.get("verificationStatus")).isEqualTo("unverified");
+            assertThat(source.get("url").toString()).startsWith("https://");
+            assertThat(source.get("lastUpdated")).isNotNull();
+        });
     }
 
     @Test
@@ -220,9 +317,34 @@ class MedicationDetailsIntegrationTest {
                 .andExpect(jsonPath("$.parameter").value("id"));
     }
 
+    private void notFoundInSearchAndDetails(long id) throws Exception {
+        notFound(id);
+        assertThat(search("details").<List<String>>read("$.items[*].id")).doesNotContain(Long.toString(id));
+    }
+
+    private DocumentContext search(String query) throws Exception {
+        return JsonPath.parse(mvc.perform(get("/api/medications/search").param("query", query))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+    }
+
     private DocumentContext details(long id) throws Exception {
         return JsonPath.parse(mvc.perform(get("/api/medications/{id}", Long.toString(id)))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+    }
+
+    private void assertUnverifiedFieldsAndIngredient(DocumentContext details) {
+        assertThat(details.<Map<String, String>>read("$.fieldVerification")).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "name", "unverified", "pharmaceuticalForm", "unverified", "routeOfAdministration", "unverified"));
+        assertThat(details.<String>read("$.routeOfAdministration")).isEqualTo("ORAL");
+        assertThat(details.<List<Map<String, Object>>>read("$.activeIngredients")).singleElement().satisfies(ingredient -> {
+            assertThat(ingredient.get("strength")).isEqualTo("500 mg");
+            assertThat(ingredient.get("verificationStatus")).isEqualTo("unverified");
+        });
+    }
+
+    private void copyRoutes(long id) {
+        jdbc.update("INSERT INTO medication_route SELECT ?, route_id, source_id, source_section FROM medication_route "
+                + "WHERE medication_id=(SELECT medication_id FROM sample_medication_import WHERE sample_id='S01')", id);
     }
 
     private static String expectedStrength(Map<String, Object> component, Map<String, String> units) {
@@ -248,8 +370,26 @@ class MedicationDetailsIntegrationTest {
         return units.get(raw.toString().strip().toLowerCase(Locale.ROOT));
     }
 
-    /** Copies the S01 product shape (form, sources, one ingredient) under new statuses; no routes are copied. */
+    /** Copies S01 with a documented approval of every stored status; no routes are copied. */
     private long fixture(String name, String status, String nameStatus, String formStatus, String ingredientStatus) {
+        long id = unreviewedFixture(name, status, nameStatus, formStatus, ingredientStatus);
+        review(id, "2026-12-11", "APPROVED", ALL_REVIEWED_FIELDS);
+        return id;
+    }
+
+    private static final String[] ALL_REVIEWED_FIELDS =
+            {"record", "product_name", "pharmaceutical_form", "routes", "active_ingredients"};
+
+    private void review(long id, String date, String outcome, String... fields) {
+        jdbc.update("""
+            INSERT INTO validation_record (medication_id, dataset_version_id, reviewer, review_date, outcome, checked_fields)
+            SELECT medication_id, dataset_version_id, 'SCRUM-113 test', ?, ?, CAST(? AS JSON)
+            FROM medication_product WHERE medication_id = ?
+            """, date, outcome, JsonPath.parse(List.of(fields)).jsonString(), id);
+    }
+
+    /** Copies the S01 product shape under new statuses without inheriting its review history. */
+    private long unreviewedFixture(String name, String status, String nameStatus, String formStatus, String ingredientStatus) {
         Map<String, Object> source = jdbc.queryForMap("""
             SELECT p.* FROM medication_product p JOIN sample_medication_import si ON si.medication_id = p.medication_id
             WHERE si.sample_id = 'S01'

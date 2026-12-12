@@ -13,7 +13,7 @@ import com.pharmassist.backend.search.MedicationSearchResponse.Item;
 class MedicationSearchRepository {
     private static final String SELECT = """
         SELECT p.medication_id, p.product_name, f.name_tr AS form_name,
-               i.ingredient_id, a.name_tr AS ingredient_name, i.verification_status,
+               i.ingredient_id, a.name_tr AS ingredient_name, %s AS verification_status,
                i.strength_value, su.code AS strength_unit, i.per_value, pu.code AS per_unit, i.concentration_basis
         FROM medication_product p
         JOIN pharmaceutical_form f ON f.form_id = p.form_id
@@ -22,7 +22,7 @@ class MedicationSearchRepository {
         LEFT JOIN unit su ON su.unit_id = i.strength_unit_id
         LEFT JOIN unit pu ON pu.unit_id = i.per_unit_id
         WHERE
-        """;
+        """.formatted(MedicationSearchPolicy.INGREDIENT_STATUS);
     // The mock folds all Turkish I variants together; AI collation folds the other accents.
     private static final String NAME_MATCH = foldedColumn("p.product_name") + " LIKE ? ESCAPE '!'";
     private static final String INGREDIENT_MATCH = """
