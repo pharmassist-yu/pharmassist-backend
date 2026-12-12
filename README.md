@@ -686,8 +686,9 @@ Frankfurt, using Azure MySQL **8.4.11** in Poland Central. The operator reports 
 it has not been merged into `main`. Future releases follow the reviewed `main` policy after merge.
 Azure schema, service accounts, minimum grants, V1/V2 migration and migrator lock were completed
 in Phase 3; do not repeat bootstrap or the initial migration during backend deployment.
-`main` now also contains V2.1 (SCRUM-110), which Azure staging does not have yet. Before Render
-deploys any `main` revision, complete the [V2.1 staging upgrade](#6-v21-staging-upgrade-before-deploying-main).
+**Current revision (2026-12-11).** After PR #9 merged, V2.1 was applied to Azure staging and
+Render now runs **`main` at `0a1a01d`**; see [section 6](#6-v21-staging-upgrade-before-deploying-main).
+The feature-commit details in this section record the initial deployment.
 
 **Live verification (2026-12-11).** Independent read-only HTTPS GETs returned:
 
@@ -829,11 +830,11 @@ Successful initial staging deployment does not by itself complete all SoW operat
 
 ### 6. V2.1 staging upgrade (before deploying main)
 
-SCRUM-110 added `V2_1__create_sample_medication_import.sql` to `main`. Azure staging still has
-only V1/V2, and the live Render service runs the feature commit above. A runtime built from `main`
-refuses a V1/V2-only database with `SCHEMA_NOT_READY` (Flyway is disabled at runtime), so Render
-must not switch to `main` until the steps below are done. They are the database owner's job and
-need explicit authorization; this documentation pass made no Azure connection or change.
+SCRUM-110 added `V2_1__create_sample_medication_import.sql` to `main`. A runtime built from
+`main` refuses a V1/V2-only database with `SCHEMA_NOT_READY` (Flyway is disabled at runtime), so
+Render must not switch to `main` until the steps below are done. They are the database owner's
+job and need explicit authorization. These steps were completed on Azure staging on 2026-12-11
+(record below); keep the table as the pattern for future migrations.
 
 | Step | Who / account | Action | Success criterion | If it fails |
 |---|---|---|---|---|
@@ -851,6 +852,20 @@ errors or skips; 302 earlier plus a V2.1 migration test); `verify-privilege-sepa
 passed **73/73** checks, including the V1/V2 → V2.1 upgrade above with the restricted migrator;
 `verify-staging.ps1` passed **32/32**. The expected history, the 12-table count and the 48 runtime
 DML grants now include V2.1 in both scripts and the database tests.
+
+**Azure staging record (2026-12-11, operator-authorized).** All connections used the admin or
+migrator account over TLS 1.3 with `VERIFY_IDENTITY`; credentials were read from temporary files
+outside the repository and deleted afterwards.
+
+| Check | Result |
+|---|---|
+| Preflight | Server `8.4.11-azure`; history V1/V2 only with expected checksums; migrator locked with the Phase 3 grants |
+| Migration | Image built from `main` `0a1a01d` (JAR contains V1, V2, V2.1). Two earlier attempts stopped before any schema change (wrong truststore password, then MySQL 1045 for the migrator); the migrator was relocked after each. The third run exited 0: `Current version ... 2`, `Migrating schema ... to version "2.1 - create sample medication import"`, `Successfully applied 1 migration`, `Successfully validated 3 migrations`, `MIGRATION_COMPLETE` |
+| History | `1 / 1238033334 / 1`, `2 / 270210483 / 1`, `2.1 / -1481248648 / 1` |
+| Schema / grants | 13 tables (12 application + history); `sample_medication_import` empty; app has 49 table privileges (48 DML + history `SELECT`); migrator grants unchanged |
+| Migrator lock | `account_locked = Y`; new login rejected with **3118** |
+| Render | Manual deploy of `main` `0a1a01d` succeeded; `/api/ping` HTTP 200 `ok` and `/actuator/health` HTTP 200 `UP` at 19:59:57 UTC |
+| Evidence | Outside Git; no credential value appears in the 12 database/migration log files (the 13th holds only the public HTTP checks) |
 
 **Rollback note.** The feature-commit runtime knows only V1/V2. With V2.1 applied, its Flyway
 validation reports an applied migration it cannot resolve and fails closed (`SCHEMA_NOT_READY`).
@@ -938,3 +953,160 @@ table grants (56 DML plus history `SELECT`). No Azure connection was made.
 - TiDB Cloud – Firewall rules: <https://docs.pingcap.com/tidbcloud/configure-serverless-firewall-rules-for-public-endpoints>
 - MySQL Connector/J – Security properties (`sslMode`, `tlsVersions`): <https://dev.mysql.com/doc/connector-j/en/connector-j-connp-props-security.html>
 - MySQL 8.0 – `max_connections`: <https://dev.mysql.com/doc/refman/8.0/en/server-system-variables.html>
+
+## Medication text search (SCRUM-112 / P-17a)
+
+`GET /api/medications/search` searches the local medication catalogue through `JdbcTemplate`.
+This implementation has not been deployed. The existing Azure V2.1 / Render `main` deployment
+and all SCRUM-114 records above are unchanged; commit `d7114c9` remains part of this feature branch.
+
+### Provisional API contract
+
+Validation and sorting follow the existing client mock at
+[`098f492`](https://github.com/pharmassist-yu/pharmassist-client/blob/098f492ab10c6fe09ea962603eedc30de2830b8c/src/services/medicationSearch.ts)
+and its [query validator](https://github.com/pharmassist-yu/pharmassist-client/blob/098f492ab10c6fe09ea962603eedc30de2830b8c/src/services/medicationSearchValidation.ts).
+The HTTP contract is **provisional until frontend confirmation**; no frontend changes are included.
+
+| Parameter | Rules |
+|---|---|
+| `query` | Required. Trim and collapse whitespace; 2 or more ASCII/Turkish letters, at most 100 normalized UTF-16 characters. Digits alone are invalid. Allowed: ASCII/Turkish letters, digits, spaces and `./+-(),%&` |
+| `filter` | Optional; `name` (default) searches product names, `activeIngredient` searches any Turkish ingredient name. Both use literal partial matching |
+| `sortBy` | Optional; `relevance` (default), `nameAsc`, `nameDesc`; values are case-sensitive |
+
+Repeated or unsupported parameter names return HTTP 400. An explicitly empty filter/sort value
+is invalid. Underscores, backslashes, quotation marks and unsupported Unicode characters are
+rejected by the mock-compatible query allowlist; percent is allowed and treated literally.
+The search fold treats `I/İ/ı/i` alike and folds `ç/ğ/ö/ş/ü` and accents, on both query and stored
+names. Returned names retain the database spelling. Database values with repeated whitespace
+also match normalized queries. All SQL input is bound; `LIKE` escapes `!`, `%` and `_`.
+
+Name sorting uses a per-request Turkish collator. Relevance scores name prefixes first, then
+ingredient prefixes, name substrings and ingredient substrings; this ranking considers both
+fields even when the filter selects one. Ties use Turkish name order, then numeric product ID
+for deterministic same-name results. Different product IDs, strengths and forms stay distinct;
+matching one component still returns all components of that product without duplicate products.
+
+Run against a backend explicitly configured for the isolated local dataset, for example:
+
+```sh
+curl --get 'http://localhost:8080/api/medications/search' --data-urlencode 'query=parol 500'
+curl --get 'http://localhost:8080/api/medications/search' --data-urlencode 'query=ibuprofen' --data-urlencode 'filter=activeIngredient' --data-urlencode 'sortBy=nameAsc'
+curl --get 'http://localhost:8080/api/medications/search' --data-urlencode 'query=pedifen cold&flu'
+```
+
+The response mirrors the client's `MedicationSearchResult`: `items`, `totalCount` and the applied
+`query` (normalized), `filter` and `sortBy`; no pagination is introduced. Example for
+`query=parol 500` (the ID is illustrative and depends on the local import):
+
+```json
+{
+  "items": [{
+    "id": "1",
+    "name": "PAROL 500 mg tablet",
+    "activeIngredients": ["parasetamol"],
+    "strength": "500 mg",
+    "pharmaceuticalForm": "Tablet"
+  }],
+  "totalCount": 1,
+  "query": "parol 500",
+  "filter": "name",
+  "sortBy": "relevance"
+}
+```
+
+IDs are database IDs serialized as strings. No match returns HTTP 200 with
+`"items": []` and `"totalCount": 0`. Strength is derived only from verified ingredient rows and
+canonical units already supplied by the importer: single-unit doses use `500 mg`, larger
+denominators remain explicit (`500 mg / 2 tablet`), concentrations include the denominator
+(`120 mg / 5 mL`), and combinations join each complete component with
+` + `. No dose is inferred from the product name or converted into a different unit. If any
+component is missing, UNVERIFIED or AMBIGUOUS, the entire `strength` field is **omitted** instead
+of returning a partial combination or implying that an unknown strength is verified.
+
+HTTP 400 responses consistently contain `code`, `message`, `parameter`, `reason`, for example:
+
+```json
+{"code":"INVALID_QUERY","message":"Arama metni en az iki harf içermelidir.","parameter":"query","reason":"too-short"}
+```
+
+| Code | HTTP / reason |
+|---|---|
+| `INVALID_QUERY` | 400; in mock order: `empty`, `invalid-chars`, `too-long`, `digits-only`, `too-short` |
+| `INVALID_FILTER` / `INVALID_SORT_BY` | 400; `unsupported` |
+| `INVALID_PARAMETER` | 400; `unsupported-or-repeated` |
+| `SEARCH_UNAVAILABLE` | 503; fixed safe message, no SQL/connection details |
+
+Frontend confirmation must settle optional strength/formatting, HTTP error-code mapping and exact
+cross-runtime collation ties. The client accepts optional string strength; `null` is not sent.
+Real database IDs still need medication-details integration. Mock-only `hata`/`detayhata`
+sentinels, clinical summaries, tags, OCR, voice and treatment/equivalent recommendations are not
+implemented by this endpoint.
+
+### Temporary visibility decision and real-data verification
+
+**Team-leader approval:** the temporary exception below was approved as communicated in the
+SCRUM-112 implementation request. It is centralized in `MedicationSearchPolicy`, does not
+promote or rewrite any source status, and requires **mandatory team reassessment before production**:
+
+- Include globally `VERIFIED` products.
+- Include `DRAFT` only with VERIFIED product name and form, at least one ingredient, and every
+  ingredient relation VERIFIED. There is no separate ingredient-name verification column in V2;
+  its relation status is therefore required for DRAFT. Route is not a returned search field and
+  is not an additional visibility gate.
+- Exclude `IN_REVIEW`, `REJECTED` and `WITHDRAWN`.
+- A globally VERIFIED product does not bypass the separate all-components strength check above.
+  Search visibility is not a claim that the entire DRAFT record or its clinical sections are verified.
+- Every stored `VERIFIED` above counts only under the SCRUM-111 review rule (see
+  [docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md)): the latest `validation_record` in
+  the product's dataset version that lists the key in `checked_fields` must be `APPROVED`. The keys
+  are `record`, `product_name`, `pharmaceutical_form` and `active_ingredients`. Without that
+  approval a VERIFIED record is excluded as `IN_REVIEW`, a DRAFT record with an unreviewed name,
+  form or ingredients is excluded, and an unreviewed ingredient's strength is withheld.
+
+Before production, reassess the DRAFT exception, capture the renewed team decision, and confirm
+the frontend contract. Missing clinical reviews must not be treated as completed by search access.
+
+All **20 real SCRUM-119 samples** from data commit
+[`35e0ae7`](https://github.com/pharmassist-yu/pharmassist-data/tree/35e0ae762189009bd8281ce0cc521d755da70661/samples/scrum-119)
+were imported by the unchanged [SCRUM-110 importer](https://github.com/pharmassist-yu/pharmassist-data/tree/35e0ae762189009bd8281ce0cc521d755da70661/source/sample_import)
+into a fresh isolated local MySQL 8.4 fixture. Existing V1/V2/V2.1 migrations were reused; no
+migration or second importer was added. The operational fixture supplied strict CA/hostname TLS
+to the existing importer connection without changing its import logic or source files.
+
+Readback verified **20 products, 29 ingredient relations and 7 combinations**; all 20 products
+retain DRAFT, all name/form/route fields retain VERIFIED, and all 29 ingredient rows retain
+VERIFIED. All **20 products are searchable** under the approved temporary policy. Original
+payload hashes and migration checksums remained unchanged. Shared lookup labels and unit aliases
+follow the existing importer (for example, `supozituvar` → `suppository`); source statuses were
+not upgraded. Existing local MySQL 8.0/8.4 databases were not used or modified.
+
+Since SCRUM-111 the importer stores the samples as DRAFT with UNVERIFIED fields, and
+`scripts/scrum-119-reviews.sql` records the documented review that makes the name, form, route
+and ingredient fields VERIFIED.
+
+**SCRUM-111 compatibility verification (2026-12-12, local only).** After synchronizing with
+`main` at `1fb6ce8`, `verify-privilege-separation.ps1 -RunMaven -DataRepository` passed all
+**82 checks** on a fresh disposable MySQL **8.4.13** fixture. `mvnw clean verify` passed
+**403/403** tests, followed by **1/1** `Scrum119TraceabilityAcceptance` test and **30/30**
+`MedicationSearchAcceptance` tests, with zero failures, errors or skips. The run used the
+SCRUM-111 importer at data commit `23be343` and the 20 original samples at `35e0ae7`.
+All 20 reviewed products were searchable; the acceptance cases also verified missing approvals,
+superseding rejections and withholding unapproved ingredient strengths.
+
+`MedicationSearchUnitTest` needs no database and runs in every `mvnw verify`. The real-MySQL class
+`MedicationSearchAcceptance` follows the SCRUM-111 acceptance convention: its name does not match
+Surefire's default includes, so `mvnw clean verify` does not run it against the still-empty
+fixture schema. It reuses `@IsolatedDatabaseTest` and its nonce/UUID/CA/manifest gate, and its
+edge-case fixtures record their own `APPROVED` reviews. `verify-privilege-separation.ps1
+-DataRepository` runs it after the import, the coverage backfill, the documented reviews and
+`Scrum119TraceabilityAcceptance`. The script sets `PHARMASSIST_SCRUM112_SAMPLES` to the sample
+directory and `PHARMASSIST_IMPORTER_UNIT_CODES` to unit codes exported from the importer's
+`unit()`/`UNITS` registry, so canonicalization is not duplicated in the backend:
+
+```powershell
+docker build -t pharmassist-backend:scrum112-privsep .
+powershell -NoProfile -File scripts/verify-privilege-separation.ps1 -Image pharmassist-backend:scrum112-privsep -RunMaven -DataRepository C:\path\to\pharmassist-data
+```
+
+Do not point these tests at Azure, Render or an existing developer database. The verification
+used only freshly created local Docker resources and made no Azure or Render requests.
