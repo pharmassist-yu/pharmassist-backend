@@ -3,7 +3,7 @@ param(
     [string]$MySqlImage = 'mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378',
     [string]$EvidenceDirectory = '',
     [switch]$RunMaven,
-    # Optional SCRUM-111 acceptance: a pharmassist-data checkout with the sample importer and the
+    # Optional SCRUM-111/112/113 acceptance: a pharmassist-data checkout with the sample importer and the
     # 20 SCRUM-119 JSON samples. Requires -RunMaven, Python and mysql-connector-python.
     [string]$DataRepository = '',
     # Defaults to <DataRepository>/samples/scrum-119.
@@ -698,7 +698,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
             $totals.Failures -eq 0 -and $totals.Errors -eq 0 -and $totals.Skipped -eq 0 -and $lateOverrideTests -gt 0) "Maven clean verify and fresh XML reports passed against the gated disposable 8.4 schema ($($results.MavenSummary))"
         $results.M1.Status = 'RESOLVED'
 
-        # ---- Optional SCRUM-111 acceptance on the same disposable test schema, which Maven has migrated.
+        # ---- Optional reviewed-sample acceptance on the disposable test schema, which Maven has migrated.
         if ($DataRepository) {
             $importer = Join-Path $DataRepository 'source/sample_import/import_samples.py'
             if (-not $Scrum119Samples) { $Scrum119Samples = Join-Path $DataRepository 'samples/scrum-119' }
@@ -773,6 +773,24 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
             Assert-Check ($searchExit -eq 0 -and $searchText -match 'BUILD SUCCESS' -and
                 $searchText -match 'Tests run: 30, Failures: 0, Errors: 0, Skipped: 0') 'MedicationSearchAcceptance passes on the 20 reviewed samples under the SCRUM-111 review rules'
             $results.Scrum112SearchAcceptance = [ordered]@{ Status = 'PASSED'; Tests = 30; SearchableProducts = 20 }
+
+            # SCRUM-113 details acceptance reuses the reviewed samples and the importer unit codes.
+            $detailsLog = Join-Path $EvidenceDirectory 'maven-scrum113-details-acceptance.log'
+            Push-Location $repository
+            try {
+                $previousPreference = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & cmd /c "cd /d `"$repository`" && .\mvnw.cmd -B -Dtest=MedicationDetailsAcceptance test > `"$detailsLog`" 2>&1"
+                    $detailsExit = $LASTEXITCODE
+                } finally { $ErrorActionPreference = $previousPreference }
+            }
+            finally { Pop-Location }
+            $detailsText = Get-Content -Raw $detailsLog
+            Assert-NoSecrets $detailsText 'the SCRUM-113 details acceptance Maven log'
+            Assert-Check ($detailsExit -eq 0 -and $detailsText -match 'BUILD SUCCESS' -and
+                $detailsText -match 'Tests run: 22, Failures: 0, Errors: 0, Skipped: 0') 'MedicationDetailsAcceptance passes on the 20 reviewed samples under the SCRUM-111 review rules'
+            $results.Scrum113DetailsAcceptance = [ordered]@{ Status = 'PASSED'; Tests = 22; Products = 20 }
         }
     }
 

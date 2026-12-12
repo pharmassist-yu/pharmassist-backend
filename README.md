@@ -1045,8 +1045,9 @@ implemented by this endpoint.
 ### Temporary visibility decision and real-data verification
 
 **Team-leader approval:** the temporary exception below was approved as communicated in the
-SCRUM-112 implementation request. It is centralized in `MedicationSearchPolicy`, does not
-promote or rewrite any source status, and requires **mandatory team reassessment before production**:
+SCRUM-112 implementation request. It is centralized in `MedicationCatalogRules`, shared by
+search and details, does not promote or rewrite any source status, and requires
+**mandatory team reassessment before production**:
 
 - Include globally `VERIFIED` products.
 - Include `DRAFT` only with VERIFIED product name and form, at least one ingredient, and every
@@ -1110,3 +1111,83 @@ powershell -NoProfile -File scripts/verify-privilege-separation.ps1 -Image pharm
 
 Do not point these tests at Azure, Render or an existing developer database. The verification
 used only freshly created local Docker resources and made no Azure or Render requests.
+
+## Medication details (SCRUM-113 / P-32a)
+
+`GET /api/medications/{id}` returns one medication for the client's details screen. `id` is the
+`items[].id` value returned by search (the database `medication_id`, as a string). It reads the
+existing catalogue and review tables through `JdbcTemplate`; no migration was added. The contract
+mirrors the client mock's `MedicationDetails` type at
+[`098f492`](https://github.com/pharmassist-yu/pharmassist-client/blob/098f492ab10c6fe09ea962603eedc30de2830b8c/src/services/medicationDetails.ts)
+and is **provisional**: the frontend will adapt to it.
+
+```json
+{
+  "id": "1",
+  "name": "PAROL 500 mg tablet",
+  "verificationStatus": "unverified",
+  "fieldVerification": { "name": "verified", "pharmaceuticalForm": "verified", "routeOfAdministration": "verified" },
+  "activeIngredients": [{ "name": "parasetamol", "strength": "500 mg", "verificationStatus": "verified" }],
+  "pharmaceuticalForm": "Tablet",
+  "routeOfAdministration": "ORAL",
+  "overview": null,
+  "dosage": null,
+  "commonSideEffects": null,
+  "precautions": null,
+  "tags": [],
+  "sources": [{
+    "id": "1", "title": "KISA ÜRÜN BİLGİSİ", "publisher": "TİTCK", "documentType": "KÜB",
+    "lastUpdated": "2020-02-11", "url": "https://titck.gov.tr/...", "verificationStatus": "unverified"
+  }]
+}
+```
+
+| Field | Source and rule |
+|---|---|
+| `verificationStatus` | `verified` only for a `VERIFIED` product backed by an approved `record` review; `DRAFT` stays `unverified` even when visible |
+| `fieldVerification` | Effective product name/form/route statuses under SCRUM-111: stored `VERIFIED` needs the latest matching field review in the product's dataset version to be `APPROVED`. Without it, `VERIFIED` is reported as `unverified`; no route row is `missing` |
+| `activeIngredients[]` | Every ingredient with its own strength (same format as search) and effective status. A stored `VERIFIED` relation requires an approved `active_ingredients` review. Unlike search, an unverified strength is returned, labelled by its own status |
+| `routeOfAdministration` | `route_of_administration.name_tr` as stored (imported data holds codes such as `ORAL`); several routes are joined with `, `; `null` when none |
+| Clinical fields | `overview`, `dosage`, `commonSideEffects`, `precautions` are `null` and `tags` is `[]`: the schema holds no such content and nothing is generated |
+| `sources[]` | Current (non-superseded) documents, KÜB first. `SMPC_KUB` → `KÜB`, `PIL_KT` → `KT`; `lastUpdated` = document version date; `url` is an additional field |
+| `sources[].publisher` | `TİTCK` only when the URL host is `titck.gov.tr` or a subdomain; otherwise omitted |
+| `sources[].verificationStatus` | Always `unverified`: SCRUM-111 reviews product fields without per-document approval evidence or a review-to-source link. Product approval, document dates and publisher identity do not verify a source document |
+
+Visibility reuses the temporary search policy (now `MedicationCatalogRules`, shared by both
+endpoints), preserving SCRUM-112's review-backed visibility and strength rules. A later `REJECTED`
+or `NEEDS_CORRECTION` review supersedes an approval for the same field; reviews of other fields
+do not change it. Ties on review date use the latest validation ID. Details reads run in a
+read-only transaction so product and ingredient statuses use a consistent snapshot.
+Errors use the search shape (`code`, `message`, `parameter`, `reason`):
+
+| Case | HTTP | `code` |
+|---|---|---|
+| `id` is not a positive decimal integer of at most 18 digits | 400 | `INVALID_MEDICATION_ID` |
+| No record, or a record outside the visibility policy (`IN_REVIEW`, `REJECTED`, `WITHDRAWN`, DRAFT with unverified required fields) | 404 | `MEDICATION_NOT_FOUND` |
+| Database failure | 503 | `DETAILS_UNAVAILABLE` (fixed message, no SQL details) |
+
+`MedicationDetailsUnitTest` covers ID parsing, status mapping, publisher rules, the shared strength
+format, explicit nulls and safe errors without a database. `MedicationDetailsAcceptance` follows
+the same isolated-test convention as search: it runs explicitly after importing the 20 SCRUM-119
+samples, coverage backfill and `scrum-119-reviews.sql`, following traceability and search acceptance.
+It reads the sample directory from `PHARMASSIST_SCRUM112_SAMPLES` and canonical unit codes from
+`PHARMASSIST_IMPORTER_UNIT_CODES`, both set by the fixture script. Its synthetic fixtures create
+their own reviews and roll back after each test.
+
+**SCRUM-111/112 compatibility verification (2026-12-12, local only).** After merging `main`
+at `2000b52` and resolving the README and search-policy conflicts, the isolated MySQL **8.4.13**
+runner passed **83/83 checks**. `mvnw clean verify` passed **443/443** tests, including **91**
+search and **40** details unit/controller tests. The subsequent acceptance runs passed
+**1/1** traceability, **30/30** search and **22/22** details tests, with zero failures, errors
+or skips. The 20 original samples at data commit `35e0ae7` were imported using the SCRUM-111
+importer at `23be343` and reviewed through `scrum-119-reviews.sql`.
+The details regressions cover missing and rejected approvals, per-field review ordering,
+search/details visibility agreement, unverified ingredient strengths and source documents that
+remain unverified despite product approval. The unit suite also verifies safe 503 responses
+when opening a database transaction fails. The runner removed its temporary resources and
+made no Azure or Render requests.
+
+```powershell
+docker build -t pharmassist-backend:scrum113-privsep .
+powershell -NoProfile -File scripts/verify-privilege-separation.ps1 -Image pharmassist-backend:scrum113-privsep -RunMaven -DataRepository C:\path\to\pharmassist-data -Scrum119Samples C:\path\to\scrum-119
+```

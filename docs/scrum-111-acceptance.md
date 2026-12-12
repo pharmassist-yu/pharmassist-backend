@@ -37,6 +37,9 @@ After the regular `mvnw clean verify` run has migrated the disposable test schem
 3. Runs `mvnw -Dtest=Scrum119TraceabilityAcceptance test` against the same fixture.
 4. Exports the importer's unit codes and runs `mvnw -Dtest=MedicationSearchAcceptance test`
    (SCRUM-112), which checks that search applies the same review rules to the 20 samples.
+5. Runs `mvnw -Dtest=MedicationDetailsAcceptance test` (SCRUM-113) on the same reviewed
+   samples and exported unit codes. It checks the search-to-details IDs and the effective
+   verification statuses, including missing approvals and superseding rejections.
 
 The fixture, the test account and all imported data are removed when the script ends. The
 importer and the Maven logs are saved in the evidence directory.

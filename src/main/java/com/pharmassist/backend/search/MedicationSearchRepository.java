@@ -1,12 +1,12 @@
 package com.pharmassist.backend.search;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import com.pharmassist.backend.medication.MedicationCatalogRules;
 import com.pharmassist.backend.search.MedicationSearchResponse.Item;
 
 @Repository
@@ -62,22 +62,14 @@ class MedicationSearchRepository {
                     String status = result.getString("verification_status");
                     product.statuses.add(status);
                     if ("VERIFIED".equals(status)) {
-                        String strength = decimal(result.getBigDecimal("strength_value")) + " " + result.getString("strength_unit");
-                        BigDecimal perValue = result.getBigDecimal("per_value");
-                        boolean singleDose = "PER_UNIT_DOSE".equals(result.getString("concentration_basis"))
-                                && perValue != null && perValue.compareTo(BigDecimal.ONE) == 0;
-                        if (perValue != null && !singleDose)
-                            strength += " / " + decimal(perValue) + " " + result.getString("per_unit");
-                        product.strengths.add(strength);
+                        product.strengths.add(MedicationCatalogRules.strength(result.getBigDecimal("strength_value"),
+                                result.getString("strength_unit"), result.getBigDecimal("per_value"),
+                                result.getString("per_unit"), result.getString("concentration_basis")));
                     }
                 }
             }
             return products.values().stream().map(Product::item).toList();
         });
-    }
-
-    private static String decimal(BigDecimal value) {
-        return value.stripTrailingZeros().toPlainString();
     }
 
     private static final class Product {
