@@ -120,6 +120,7 @@ class MedicationSearchHttpContractTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_QUERY"))
                 .andExpect(jsonPath("$.reason").value("empty"));
+        verify(service, never()).search(any());
     }
 
     @Test

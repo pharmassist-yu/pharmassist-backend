@@ -71,6 +71,7 @@ class MedicationDetailsHttpContractTest {
                 .andExpect(jsonPath("$.overview").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.dosage").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.commonSideEffects").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.precautions").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.tags").isEmpty());
     }
 
@@ -97,11 +98,13 @@ class MedicationDetailsHttpContractTest {
                 .andExpect(jsonPath("$.length()").value(4));
     }
 
+    // Raw characters go in as URI variables: the template is encoded exactly once, so the controller
+    // receives the literal value (a pre-encoded "%20" would be double-encoded to "%2520" by MockMvc).
     @ParameterizedTest
-    @ValueSource(strings = {"0", "-1", "+5", "1.5", "1e3", "abc", "007", "12345678901234567890", "%20", "1%20", "0x10",
-            "undefined", "null", "%E0%A5%A6"})
+    @ValueSource(strings = {"0", "-1", "+5", "1.5", "1e3", "abc", "007", "12345678901234567890", " ", "1 ", "0x10",
+            "undefined", "null", "\u0966"})
     void malformedIdsAreBadRequestsAndNeverReachTheService(String id) throws Exception {
-        mvc.perform(get("/api/medications/" + id))
+        mvc.perform(get("/api/medications/{id}", id))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_MEDICATION_ID"))
                 .andExpect(jsonPath("$.parameter").value("id"))
@@ -111,7 +114,7 @@ class MedicationDetailsHttpContractTest {
 
     @Test
     void sqlInjectionStyleIdIsRejectedAsMalformed() throws Exception {
-        mvc.perform(get("/api/medications/1%20OR%201=1"))
+        mvc.perform(get("/api/medications/{id}", "1 OR 1=1"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_MEDICATION_ID"));
         verify(service, never()).find(anyLong());
@@ -131,6 +134,9 @@ class MedicationDetailsHttpContractTest {
 
         mvc.perform(options("/api/medications/21").header(HttpHeaders.ORIGIN, WEB_ORIGIN)
                         .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "GET"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, WEB_ORIGIN));
+        mvc.perform(get("/api/medications/21").header(HttpHeaders.ORIGIN, WEB_ORIGIN))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, WEB_ORIGIN));
         mvc.perform(get("/api/medications/21").header(HttpHeaders.ORIGIN, "http://evil.example.com"))

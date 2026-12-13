@@ -1,6 +1,6 @@
 # P-37a (SCRUM-121) Medication API and integration test report
 
-Status: **draft, uncommitted. Backend, sample-data, client-service and manual web and iPhone runs complete.**
+Status: **complete.** Backend contract, sample-data acceptance, client-service and manual web and iPhone runs are done; no defects found.
 
 ## Scope and test layers
 
