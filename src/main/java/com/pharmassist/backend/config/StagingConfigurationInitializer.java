@@ -18,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import com.pharmassist.backend.auth.RateLimitKeyPolicy;
 import com.pharmassist.migration.MigrationApplication;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -34,6 +35,7 @@ public class StagingConfigurationInitializer
 
 	private static final String TLS_VERSIONS = "TLSv1.2,TLSv1.3";
 	private static final String MYSQL_DRIVER = "com.mysql.cj.jdbc.Driver";
+	static final String RATE_LIMIT_KEY = RateLimitKeyPolicy.VARIABLE;
 	private static final String HIKARI_TYPE = "com.zaxxer.hikari.HikariDataSource";
 	private static final Set<String> CONNECTION_PROPERTIES = Set.of("usessl", "requiressl",
 			"verifyservercertificate", "enabledtlsprotocols", "enabledsslciphersuites",
@@ -102,6 +104,10 @@ public class StagingConfigurationInitializer
 			throw invalid("DB_USERNAME", "DB_USERNAME must contain 1-32 MySQL account-name characters");
 		}
 		validateOrigins(origins);
+		// The migration job never hashes rate-limit subjects, so it is not given the key.
+		if (context.getClass() != MigrationApplication.MigrationContext.class) {
+			validateRateLimitKey(required(environment, RATE_LIMIT_KEY));
+		}
 
 		String truststoreUrl = required(environment, "DB_TRUSTSTORE_URL");
 		String truststorePassword = required(environment, "DB_TRUSTSTORE_PASSWORD");
@@ -266,6 +272,22 @@ public class StagingConfigurationInitializer
 		return CONNECTION_PROPERTIES.contains(name) || name.startsWith("ssl") || name.startsWith("tls")
 				|| name.startsWith("trustcertificate") || name.startsWith("clientcertificate")
 				|| name.startsWith("socketfactory") || name.startsWith("propertiestransform");
+	}
+
+	/**
+	 * SCRUM-132: the HMAC-SHA256 key for rate-limit subject hashes, checked with the same
+	 * {@link RateLimitKeyPolicy} the application applies in every profile, but before any bean exists. The
+	 * value, its decoded bytes and decoder messages never reach an exception or a log.
+	 */
+	private static void validateRateLimitKey(String encoded) {
+		byte[] key;
+		try {
+			key = RateLimitKeyPolicy.decode(encoded);
+		}
+		catch (RateLimitKeyPolicy.InvalidKey rejected) {
+			throw invalid("RATE_LIMIT_KEY", rejected.getMessage());
+		}
+		Arrays.fill(key, (byte) 0);
 	}
 
 	private static void validateOrigins(String origins) {

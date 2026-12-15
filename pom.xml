@@ -20,6 +20,7 @@
 
     <properties>
         <java.version>21</java.version>
+        <bouncycastle.version>1.87</bouncycastle.version>
         <!-- Two entry points exist (backend runtime and one-shot migrator); the executable JAR starts the backend. -->
         <start-class>com.pharmassist.backend.BackendApplication</start-class>
     </properties>
@@ -61,6 +62,25 @@
             <artifactId>flyway-mysql</artifactId>
         </dependency>
 
+        <!-- Spring Session JDBC: server-side sessions in Flyway-managed tables (SCRUM-132) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-session-jdbc</artifactId>
+        </dependency>
+
+        <!-- Spring Security: deny-by-default authorization, CSRF and session authentication (SCRUM-132) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+
+        <!-- Bouncy Castle: Argon2id implementation used by Spring Security's Argon2PasswordEncoder -->
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+            <version>${bouncycastle.version}</version>
+        </dependency>
+
         <!-- Actuator -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -85,6 +105,13 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Spring Security Tests -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-test</artifactId>
             <scope>test</scope>
         </dependency>
 

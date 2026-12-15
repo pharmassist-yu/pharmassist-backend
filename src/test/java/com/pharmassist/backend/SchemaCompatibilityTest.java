@@ -39,7 +39,8 @@ class SchemaCompatibilityTest {
 	private static final List<String> APPLICATION_TABLES = List.of("connection_check", "pharmaceutical_form",
 			"route_of_administration", "unit", "active_ingredient", "dataset_version", "source_document",
 			"medication_product", "medication_source", "medication_route", "medication_active_ingredient",
-			"sample_medication_import", "medication_section_coverage", "validation_record");
+			"sample_medication_import", "medication_section_coverage", "validation_record",
+			"user_account", "spring_session", "spring_session_attributes", "auth_session_activity", "auth_rate_limit");
 
 	@Autowired
 	private DataSource dataSource;
@@ -93,7 +94,7 @@ class SchemaCompatibilityTest {
 			assertThat(migration.getVersion().getVersion()).isEqualTo("2");
 			assertThat(migration.getChecksum()).isNotNull();
 		});
-		for (String version : List.of("2.1", "3", "4")) {
+		for (String version : List.of("2.1", "3", "4", "5")) {
 			assertThat(flyway.info().applied()).anySatisfy(migration -> {
 				assertThat(migration.getVersion().getVersion()).isEqualTo(version);
 				assertThat(migration.getChecksum()).isNotNull();
@@ -141,7 +142,12 @@ class SchemaCompatibilityTest {
 				Map.entry("medication_active_ingredient", List.of("medication_id", "ingredient_id")),
 				Map.entry("sample_medication_import", List.of("dataset_version_id", "sample_id")),
 				Map.entry("medication_section_coverage", List.of("medication_id", "section")),
-				Map.entry("validation_record", List.of("validation_id")));
+				Map.entry("validation_record", List.of("validation_id")),
+				Map.entry("user_account", List.of("account_id")),
+				Map.entry("spring_session", List.of("primary_id")),
+				Map.entry("spring_session_attributes", List.of("session_primary_id", "attribute_name")),
+				Map.entry("auth_session_activity", List.of("session_primary_id")),
+				Map.entry("auth_rate_limit", List.of("limit_scope", "subject_hash")));
 		expected.forEach((table, columns) -> assertThat(jdbc.queryForList("""
 				SELECT column_name FROM information_schema.key_column_usage
 				WHERE constraint_schema = DATABASE() AND table_name = ? AND constraint_name = 'PRIMARY'
@@ -162,7 +168,9 @@ class SchemaCompatibilityTest {
 				"fk_medication_ingredient_strength_unit", "fk_medication_ingredient_per_unit",
 				"fk_medication_ingredient_strength_basis", "fk_medication_ingredient_product_source",
 				"fk_medication_ingredient_dataset_version", "fk_medication_section_coverage_product_source",
-				"fk_validation_record_product_version", "fk_validation_record_dataset_version");
+				"fk_validation_record_product_version", "fk_validation_record_dataset_version",
+				"fk_spring_session_attributes_session", "fk_auth_session_activity_session",
+				"fk_auth_session_activity_account");
 	}
 
 	@ParameterizedTest
@@ -233,7 +241,9 @@ class SchemaCompatibilityTest {
 				""", String.class)).contains("ck_unit_factor_positive", "ck_medication_product_combination",
 				"ck_medication_product_verified_review", "ck_medication_ingredient_strength_positive",
 				"ck_medication_ingredient_denominator", "ck_medication_section_coverage_source_section",
-				"ck_validation_record_reviewer", "ck_validation_record_checked_fields");
+				"ck_validation_record_reviewer", "ck_validation_record_checked_fields",
+				"ck_user_account_email", "ck_user_account_full_name", "ck_user_account_password_hash",
+				"ck_user_account_deactivation", "ck_auth_rate_limit_attempt_count");
 		assertSqlRejected(() -> jdbc.update("UPDATE unit SET factor_to_base = 0 WHERE unit_id = ?", fixture.unitId()),
 				3819, "ck_unit_factor_positive");
 		assertSqlRejected(() -> jdbc.update("UPDATE medication_product SET is_combination = 2 WHERE medication_id = ?", fixture.productId()),
@@ -247,6 +257,69 @@ class SchemaCompatibilityTest {
 				3819, "ck_medication_ingredient_strength_positive");
 		assertSqlRejected(() -> jdbc.update("UPDATE medication_active_ingredient SET per_value = 1 WHERE medication_id = ? AND ingredient_id = ?", fixture.productId(), fixture.firstIngredientId()),
 				3819, "ck_medication_ingredient_denominator");
+	}
+
+	@Test
+	void authenticationTablesEnforceKeysChecksMatchingCollationsAndSessionCascade() {
+		// MySQL requires identical charset/collation on string foreign-key columns.
+		assertThat(jdbc.queryForList("""
+				SELECT CONCAT(table_name, '.', column_name, '=', character_set_name, '/', collation_name)
+				FROM information_schema.columns
+				WHERE table_schema = DATABASE() AND (table_name, column_name) IN (('spring_session', 'primary_id'),
+				      ('spring_session_attributes', 'session_primary_id'), ('auth_session_activity', 'session_primary_id'))
+				ORDER BY table_name
+				""", String.class)).containsExactly("auth_session_activity.session_primary_id=utf8mb4/utf8mb4_bin",
+				"spring_session.primary_id=utf8mb4/utf8mb4_bin",
+				"spring_session_attributes.session_primary_id=utf8mb4/utf8mb4_bin");
+
+		String email = "synthetic-" + UUID.randomUUID() + "@example.invalid";
+		String insertAccount = "INSERT INTO user_account (email, full_name, password_hash, role) VALUES (?, 'Synthetic User', ?, ?)";
+		String hash = "$argon2id$v=19$m=19456,t=2,p=1$c3ludGhldGlj$c3ludGhldGlj";
+		jdbc.update(insertAccount, email, hash, "PATIENT");
+		long accountId = jdbc.queryForObject("SELECT account_id FROM user_account WHERE email = ?", Long.class, email);
+		assertThat(jdbc.queryForObject("SELECT account_status FROM user_account WHERE account_id = ?", String.class, accountId))
+				.isEqualTo("ACTIVE");
+		assertSqlRejected(() -> jdbc.update(insertAccount, email.toUpperCase(java.util.Locale.ROOT), hash, "PATIENT"),
+				1062, "uq_user_account_email");
+		assertSqlRejected(() -> jdbc.update(insertAccount, "other-" + email, hash, "SUPERUSER"), 1265, "role");
+		assertSqlRejected(() -> jdbc.update("UPDATE user_account SET password_hash = 'plaintext password' WHERE account_id = ?",
+				accountId), 3819, "ck_user_account_password_hash");
+		assertSqlRejected(() -> jdbc.update("UPDATE user_account SET account_status = 'INACTIVE' WHERE account_id = ?",
+				accountId), 3819, "ck_user_account_deactivation");
+		assertSqlRejected(() -> jdbc.update("UPDATE user_account SET deactivated_at = UTC_TIMESTAMP(6) WHERE account_id = ?",
+				accountId), 3819, "ck_user_account_deactivation");
+		assertSqlRejected(() -> jdbc.update("UPDATE user_account SET full_name = '  ' WHERE account_id = ?", accountId),
+				3819, "ck_user_account_full_name");
+		assertSqlRejected(() -> jdbc.update("UPDATE user_account SET email = ' ' WHERE account_id = ?", accountId),
+				3819, "ck_user_account_email");
+		assertSqlRejected(() -> jdbc.update("""
+				INSERT INTO auth_rate_limit (limit_scope, subject_hash, window_started_at, attempt_count)
+				VALUES ('LOGIN_IP', UNHEX(SHA2('synthetic', 256)), UTC_TIMESTAMP(6), -1)
+				"""), 3819, "ck_auth_rate_limit_attempt_count");
+
+		String primaryId = UUID.randomUUID().toString();
+		jdbc.update("""
+				INSERT INTO spring_session (primary_id, session_id, creation_time, last_access_time,
+				    max_inactive_interval, expiry_time, principal_name) VALUES (?, ?, 0, 0, 1800, 1800000, ?)
+				""", primaryId, UUID.randomUUID().toString(), Long.toString(accountId));
+		jdbc.update("INSERT INTO spring_session_attributes (session_primary_id, attribute_name, attribute_bytes) VALUES (?, 'a', X'00')",
+				primaryId);
+		// Attribute names are case-sensitive Java map keys.
+		jdbc.update("INSERT INTO spring_session_attributes (session_primary_id, attribute_name, attribute_bytes) VALUES (?, 'A', X'00')",
+				primaryId);
+		String insertActivity = "INSERT INTO auth_session_activity (session_primary_id, account_id, last_activity_at) VALUES (?, ?, UTC_TIMESTAMP(6))";
+		assertSqlRejected(() -> jdbc.update(insertActivity, UUID.randomUUID().toString(), accountId),
+				1452, "fk_auth_session_activity_session");
+		assertSqlRejected(() -> jdbc.update(insertActivity, primaryId, Long.MAX_VALUE), 1452, "fk_auth_session_activity_account");
+		jdbc.update(insertActivity, primaryId, accountId);
+		assertSqlRejected(() -> jdbc.update("DELETE FROM user_account WHERE account_id = ?", accountId),
+				1451, "fk_auth_session_activity_account");
+
+		jdbc.update("DELETE FROM spring_session WHERE primary_id = ?", primaryId);
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM spring_session_attributes WHERE session_primary_id = ?",
+				Integer.class, primaryId)).isZero();
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM auth_session_activity WHERE session_primary_id = ?",
+				Integer.class, primaryId)).isZero();
 	}
 
 	@ParameterizedTest

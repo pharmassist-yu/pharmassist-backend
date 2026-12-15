@@ -15,6 +15,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import com.pharmassist.backend.auth.AuthSecurityTestSupport;
 import com.pharmassist.backend.config.CorsConfig;
 import com.pharmassist.backend.search.MedicationSearchResponse.Item;
 import org.junit.jupiter.api.Test;
@@ -35,7 +36,7 @@ import org.springframework.test.web.servlet.MockMvc;
  * It needs no database, so it runs under the default Surefire includes.
  */
 @WebMvcTest(MedicationSearchController.class)
-@Import(CorsConfig.class)
+@Import({ CorsConfig.class, AuthSecurityTestSupport.class })
 class MedicationSearchHttpContractTest {
     private static final String SEARCH = "/api/medications/search";
     private static final String WEB_ORIGIN = "http://localhost:8081";

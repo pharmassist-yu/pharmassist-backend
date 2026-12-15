@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import com.pharmassist.backend.auth.AuthSecurityTestSupport;
 import com.pharmassist.backend.config.CorsConfig;
 import com.pharmassist.backend.informationpresentation.MedicationDetailsResponse.ActiveIngredient;
 import com.pharmassist.backend.informationpresentation.MedicationDetailsResponse.FieldVerification;
@@ -37,7 +38,7 @@ import org.springframework.test.web.servlet.MockMvc;
  * It needs no database, so it runs under the default Surefire includes.
  */
 @WebMvcTest(MedicationDetailsController.class)
-@Import(CorsConfig.class)
+@Import({ CorsConfig.class, AuthSecurityTestSupport.class })
 class MedicationDetailsHttpContractTest {
     private static final String WEB_ORIGIN = "http://localhost:8081";
 
