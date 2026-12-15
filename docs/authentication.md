@@ -106,7 +106,7 @@ Use identical login errors for unknown email, wrong password and inactive accoun
 
 | Proposed endpoint | Scope |
 |---|---|
-| `PUT /api/v1/profile/tckn` | Sprint 5 profile work; validation, uniqueness including inactive records, gated profile access |
+| `PUT /api/v1/profile/tckn` | Implemented in SCRUM-130; see [TCKN registration](tckn-registration.md) |
 | `POST /api/v1/auth/deactivate` | Later account closure and all-session revocation |
 | `POST /api/v1/auth/reactivation/request` | Later registered-email verification initiation |
 | `POST /api/v1/auth/reactivation/confirm` | Later verified reactivation |
@@ -132,3 +132,15 @@ Use synthetic data (NFR-3.7). Full FR-1.11 end-to-end acceptance requires the la
 Related work: [SCRUM-51](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-51) registration, [SCRUM-54](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-54) personnel, [SCRUM-55](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-55) sensitive data, [SCRUM-106](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-106) schema. Confirm schema, dependency versions, blocklist and admin bootstrap during implementation; revisit MFA and absolute session lifetime before clinical use.
 
 References: SoW §§6.5.1, 6.5.7, 6.6.3, 7, 11; MySQL 8 per SCRUM-102/48. Technical guidance (not compliance claims): [OWASP Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [OWASP Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html), [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html), [Spring Session](https://docs.spring.io/spring-session/reference/http-session.html), [HttpSessionIdResolver](https://docs.spring.io/spring-session/docs/current/api/org/springframework/session/web/http/HttpSessionIdResolver.html), [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat), [Render custom domains](https://render.com/docs/custom-domains), [MDN Fetch credentials](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch#including_credentials), [Expo SecureStore](https://docs.expo.dev/versions/latest/sdk/securestore/).
+
+
+## 9. Sprint 6 implementation addendum
+
+The earlier sections retain the Sprint 5 design baseline.
+
+SCRUM-130 implements protected registration, persisted TCKN
+status and a server-side profile prerequisite.
+
+See [TCKN registration](tckn-registration.md).
+
+Actual profile CRUD remains part of SCRUM-133.

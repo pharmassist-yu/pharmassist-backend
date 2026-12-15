@@ -40,7 +40,7 @@ class SchemaCompatibilityTest {
 			"route_of_administration", "unit", "active_ingredient", "dataset_version", "source_document",
 			"medication_product", "medication_source", "medication_route", "medication_active_ingredient",
 			"sample_medication_import", "medication_section_coverage", "validation_record",
-			"user_account", "spring_session", "spring_session_attributes", "auth_session_activity", "auth_rate_limit");
+			"user_account", "spring_session", "spring_session_attributes", "auth_session_activity", "auth_rate_limit", "patient_tckn", "tckn_rate_limit");
 
 	@Autowired
 	private DataSource dataSource;
@@ -94,7 +94,7 @@ class SchemaCompatibilityTest {
 			assertThat(migration.getVersion().getVersion()).isEqualTo("2");
 			assertThat(migration.getChecksum()).isNotNull();
 		});
-		for (String version : List.of("2.1", "3", "4", "5")) {
+		for (String version : List.of("2.1", "3", "4", "5", "6")) {
 			assertThat(flyway.info().applied()).anySatisfy(migration -> {
 				assertThat(migration.getVersion().getVersion()).isEqualTo(version);
 				assertThat(migration.getChecksum()).isNotNull();
@@ -147,7 +147,7 @@ class SchemaCompatibilityTest {
 				Map.entry("spring_session", List.of("primary_id")),
 				Map.entry("spring_session_attributes", List.of("session_primary_id", "attribute_name")),
 				Map.entry("auth_session_activity", List.of("session_primary_id")),
-				Map.entry("auth_rate_limit", List.of("limit_scope", "subject_hash")));
+				Map.entry("auth_rate_limit", List.of("limit_scope", "subject_hash")), Map.entry("patient_tckn", List.of("account_id")), Map.entry("tckn_rate_limit", List.of("account_id")));
 		expected.forEach((table, columns) -> assertThat(jdbc.queryForList("""
 				SELECT column_name FROM information_schema.key_column_usage
 				WHERE constraint_schema = DATABASE() AND table_name = ? AND constraint_name = 'PRIMARY'
@@ -170,7 +170,7 @@ class SchemaCompatibilityTest {
 				"fk_medication_ingredient_dataset_version", "fk_medication_section_coverage_product_source",
 				"fk_validation_record_product_version", "fk_validation_record_dataset_version",
 				"fk_spring_session_attributes_session", "fk_auth_session_activity_session",
-				"fk_auth_session_activity_account");
+				"fk_auth_session_activity_account", "fk_patient_tckn_account", "fk_tckn_rate_limit_account");
 	}
 
 	@ParameterizedTest
@@ -243,7 +243,7 @@ class SchemaCompatibilityTest {
 				"ck_medication_ingredient_denominator", "ck_medication_section_coverage_source_section",
 				"ck_validation_record_reviewer", "ck_validation_record_checked_fields",
 				"ck_user_account_email", "ck_user_account_full_name", "ck_user_account_password_hash",
-				"ck_user_account_deactivation", "ck_auth_rate_limit_attempt_count");
+				"ck_user_account_deactivation", "ck_auth_rate_limit_attempt_count", "ck_patient_tckn_ciphertext_length", "ck_patient_tckn_key_version", "ck_tckn_rate_limit_attempt_count");
 		assertSqlRejected(() -> jdbc.update("UPDATE unit SET factor_to_base = 0 WHERE unit_id = ?", fixture.unitId()),
 				3819, "ck_unit_factor_positive");
 		assertSqlRejected(() -> jdbc.update("UPDATE medication_product SET is_combination = 2 WHERE medication_id = ?", fixture.productId()),

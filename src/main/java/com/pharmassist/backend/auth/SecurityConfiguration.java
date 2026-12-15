@@ -34,7 +34,8 @@ class SecurityConfiguration {
 	@Bean
 	SecurityFilterChain authenticationSecurityFilterChain(HttpSecurity http, AuthSessionRepository sessions,
 			Clock authenticationClock, CsrfTokenRepository csrfTokenRepository,
-			SecurityContextRepository securityContextRepository) throws Exception {
+			SecurityContextRepository securityContextRepository,
+			TcknRepository tcknRepository) throws Exception {
 		http.csrf(csrf -> csrf.csrfTokenRepository(csrfTokenRepository)
 				.requireCsrfProtectionMatcher(AuthEndpoints::requiresCsrf))
 				.securityContext(context -> context.securityContextRepository(securityContextRepository))
@@ -47,10 +48,12 @@ class SecurityConfiguration {
 						.accessDeniedHandler((request, response, denied) -> (denied instanceof CsrfException
 								? AuthError.CSRF_INVALID : AuthError.FORBIDDEN).write(response)))
 				.addFilterBefore(new AuthSessionGuard(sessions, authenticationClock), CsrfFilter.class)
+				.addFilterAfter(new PatientTcknGate(tcknRepository), CsrfFilter.class)
 				.authorizeHttpRequests(requests -> requests
 						.requestMatchers(AuthEndpoints.PUBLIC).permitAll()
 						.requestMatchers(HttpMethod.GET, AuthEndpoints.ME).hasAnyRole(ROLES)
 						.requestMatchers(HttpMethod.POST, AuthEndpoints.LOGOUT, AuthEndpoints.ACTIVITY).hasAnyRole(ROLES)
+						.requestMatchers(HttpMethod.PUT, AuthEndpoints.TCKN).hasRole("PATIENT")
 						.anyRequest().denyAll());
 		return http.build();
 	}

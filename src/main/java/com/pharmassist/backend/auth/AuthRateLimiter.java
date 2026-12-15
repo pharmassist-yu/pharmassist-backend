@@ -109,7 +109,11 @@ class AuthRateLimiter {
 	}
 
 	static long secondsUntil(Instant now, Instant until) {
-		long millis = Duration.between(now, until).toMillis();
-		return Math.max(1, (millis + 999) / 1000);
+		Duration remaining = Duration.between(now, until);
+		if (remaining.isNegative() || remaining.isZero()) {
+			return 1;
+		}
+		return remaining.getSeconds()
+				+ (remaining.getNano() == 0 ? 0 : 1);
 	}
 }

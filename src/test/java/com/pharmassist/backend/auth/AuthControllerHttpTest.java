@@ -32,6 +32,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mockito;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -74,6 +75,9 @@ class AuthControllerHttpTest {
 
 	@MockitoBean
 	AuthSessionService sessionService;
+
+	@MockitoBean
+	TcknService tcknService;
 
 	/** The session lookup mock from {@link AuthSecurityTestSupport}; shared, so tests that stub it reset it. */
 	@Autowired
@@ -382,6 +386,178 @@ class AuthControllerHttpTest {
 		mvc.perform(get("/api/ping")).andExpect(status().isNotFound()); // PingController is not in this slice
 		mvc.perform(get("/actuator/health")).andExpect(status().isNotFound());
 	}
+
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void loginReturnsPersistedTcknStatus(boolean registered)
+            throws Exception {
+
+        when(authService.authenticate(any(), anyString()))
+                .thenReturn(new Account(
+                        7, "patient@example.invalid",
+                        "Synthetic Patient", "$argon2id$x",
+                        "PATIENT", true));
+
+        when(tcknService.isRegistered(7L))
+                .thenReturn(registered);
+
+        mvc.perform(json(post(AuthEndpoints.LOGIN), LOGIN)
+                .header(AuthTransport.TRANSPORT_HEADER, "native"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tcknRegistered")
+                        .value(registered))
+                .andExpect(jsonPath("$.tckn").doesNotExist())
+                .andExpect(jsonPath("$.tcknLookupHash").doesNotExist());
+
+        InOrder order = Mockito.inOrder(
+                authService, tcknService, sessionService);
+
+        order.verify(authService).authenticate(any(), anyString());
+        order.verify(tcknService).isRegistered(7L);
+        order.verify(sessionService).establish(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void meReturnsPersistedTcknStatus(boolean registered)
+            throws Exception {
+
+        MockHttpSession session = tcknStatusSession("PATIENT");
+
+        try {
+            when(tcknService.isRegistered(7L))
+                    .thenReturn(registered);
+
+            mvc.perform(get(AuthEndpoints.ME).session(session))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.tcknRegistered")
+                            .value(registered))
+                    .andExpect(jsonPath("$.tckn").doesNotExist())
+                    .andExpect(jsonPath("$.tcknEncrypted")
+                            .doesNotExist());
+
+            verify(tcknService).isRegistered(7L);
+            verifyNoInteractions(sessionService);
+        }
+        finally {
+            Mockito.reset(sessions);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "ADMIN", "HEALTHCARE_PERSONNEL" })
+    void nonPatientRolesHaveNoTcknFlagOrLookup(String role)
+            throws Exception {
+
+        when(authService.authenticate(any(), anyString()))
+                .thenReturn(new Account(
+                        7, "staff@example.invalid",
+                        "Synthetic Staff", "$argon2id$x",
+                        role, true));
+
+        MockHttpSession session = tcknStatusSession(role);
+
+        try {
+            mvc.perform(json(post(AuthEndpoints.LOGIN), LOGIN)
+                    .header(AuthTransport.TRANSPORT_HEADER, "native"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.role").value(role))
+                    .andExpect(jsonPath("$.tcknRegistered")
+                            .doesNotExist());
+
+            mvc.perform(get(AuthEndpoints.ME).session(session))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.role").value(role))
+                    .andExpect(jsonPath("$.tcknRegistered")
+                            .doesNotExist());
+
+            verifyNoInteractions(tcknService);
+        }
+        finally {
+            Mockito.reset(sessions);
+        }
+    }
+
+    @Test
+    void tcknStatusStorageFailurePreventsLoginSession()
+            throws Exception {
+
+        when(authService.authenticate(any(), anyString()))
+                .thenReturn(new Account(
+                        7, "patient@example.invalid",
+                        "Synthetic Patient", "$argon2id$x",
+                        "PATIENT", true));
+
+        when(tcknService.isRegistered(7L))
+                .thenThrow(new DataAccessResourceFailureException(
+                        "synthetic-tckn-storage-secret"));
+
+        mvc.perform(json(post(AuthEndpoints.LOGIN), LOGIN)
+                .header(AuthTransport.TRANSPORT_HEADER, "native"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code")
+                        .value("AUTH_UNAVAILABLE"))
+                .andExpect(header().doesNotExist(
+                        AuthTransport.TOKEN_HEADER))
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
+                .andExpect(content(
+                        "synthetic-tckn-storage-secret", false));
+
+        verifyNoInteractions(sessionService);
+    }
+
+    @Test
+    void meStorageFailureDoesNotInventFalseStatus()
+            throws Exception {
+
+        MockHttpSession session = tcknStatusSession("PATIENT");
+
+        try {
+            when(tcknService.isRegistered(7L))
+                    .thenThrow(new DataAccessResourceFailureException(
+                            "synthetic-tckn-storage-secret"));
+
+            mvc.perform(get(AuthEndpoints.ME).session(session))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.code")
+                            .value("AUTH_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.tcknRegistered")
+                            .doesNotExist())
+                    .andExpect(content(
+                            "synthetic-tckn-storage-secret", false));
+
+            assertThat(session.isInvalid()).isFalse();
+            verifyNoInteractions(sessionService);
+        }
+        finally {
+            Mockito.reset(sessions);
+        }
+    }
+
+    private MockHttpSession tcknStatusSession(String role) {
+        MockHttpSession session = new MockHttpSession();
+
+        SecurityContextImpl context = new SecurityContextImpl(
+                UsernamePasswordAuthenticationToken.authenticated(
+                        "7", null,
+                        List.of(new SimpleGrantedAuthority(
+                                "ROLE_" + role))));
+
+        session.setAttribute(
+                HttpSessionSecurityContextRepository
+                        .SPRING_SECURITY_CONTEXT_KEY,
+                context);
+
+        when(sessions.find(session.getId()))
+                .thenReturn(Optional.of(
+                        new SessionAccount(
+                                7, "patient@example.invalid",
+                                "Synthetic User", role,
+                                true, Instant.now())));
+
+        return session;
+    }
 
 	private static org.springframework.test.web.servlet.ResultMatcher content(String text, boolean present) {
 		return result -> {

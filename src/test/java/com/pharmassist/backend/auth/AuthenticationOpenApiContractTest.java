@@ -3,6 +3,7 @@ package com.pharmassist.backend.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -63,7 +64,7 @@ import com.pharmassist.backend.auth.UserAccountRepository.Account;
  * derived from the code (controller mappings, security matchers, the body-limit filter, {@link AuthError}) or
  * from real requests, never from a second copy of the document.
  */
-@WebMvcTest(AuthController.class)
+@WebMvcTest({ AuthController.class, TcknController.class })
 @Import({ AuthSecurityTestSupport.class, ClientAddress.class })
 class AuthenticationOpenApiContractTest {
 
@@ -94,6 +95,9 @@ class AuthenticationOpenApiContractTest {
 	@MockitoBean
 	AuthSessionService sessionService;
 
+	@MockitoBean
+	TcknService tcknService;
+
 	record Operation(String method, String path) {
 	}
 
@@ -111,9 +115,9 @@ class AuthenticationOpenApiContractTest {
 	}
 
 	@Test
-	void theSixOperationsAndMethodsMatchTheController() {
-		assertThat(map(list(spec.get("servers")).get(0)).get("url")).isEqualTo(AuthEndpoints.BASE);
-		assertThat(specOperations().keySet()).hasSize(6).containsExactlyInAnyOrderElementsOf(controllerOperations().keySet());
+	void theSevenOperationsAndMethodsMatchTheControllers() {
+		assertThat(map(list(spec.get("servers")).get(0)).get("url")).isEqualTo("/api/v1");
+		assertThat(specOperations().keySet()).hasSize(7).containsExactlyInAnyOrderElementsOf(controllerOperations().keySet());
 	}
 
 	@Test
@@ -171,7 +175,9 @@ class AuthenticationOpenApiContractTest {
 			}
 			assertThat(parameterRefs(documented)).as(operation + " parameters").isEqualTo(expected);
 			assertThat(Optional.ofNullable(responses(operation).get("403")).map(response -> map(response).get("$ref")))
-					.as(operation + " 403").isEqualTo(csrf ? Optional.of("#/components/responses/CsrfInvalid")
+					.as(operation + " 403").isEqualTo(csrf ? Optional.of(operation.path().equals(AuthEndpoints.TCKN)
+									? "#/components/responses/TcknForbidden"
+									: "#/components/responses/CsrfInvalid")
 							: Optional.empty());
 			assertThat(responses(operation)).as(operation + " 400 mixed transport").containsKey("400");
 		});
@@ -248,7 +254,8 @@ class AuthenticationOpenApiContractTest {
 		byte[] oversized = new byte[AuthRequestBodyLimitFilter.MAX_BODY_BYTES + 1];
 
 		for (Operation operation : specOperations().keySet()) {
-			boolean post = "POST".equals(operation.method());
+			boolean mutation = "POST".equals(operation.method())
+					|| "PUT".equals(operation.method());
 			boolean takesBody = specOperations().get(operation).containsKey("requestBody");
 			boolean isPublic = AuthEndpoints.PUBLIC.matches(new MockHttpServletRequest(operation.method(), operation.path()));
 			String body = body(operation);
@@ -264,16 +271,28 @@ class AuthenticationOpenApiContractTest {
 				assertThat(probe(operation, "anonymous", call(operation)
 						.header(AuthTransport.TOKEN_HEADER, "unknown-session"))).isEqualTo(401);
 			}
-			if (post) {
+			if (mutation) {
 				assertThat(probe(operation, "web without CSRF", call(operation)
 						.session(session).contentType(MediaType.APPLICATION_JSON).content(body))).isEqualTo(403);
 				assertThat(probe(operation, "oversized", call(operation)
 						.content(oversized).header(AuthTransport.TRANSPORT_HEADER, "native"))).isEqualTo(413);
 			}
 			if (takesBody) {
-				assertThat(probe(operation, "non-JSON", call(operation)
-						.contentType(MediaType.TEXT_PLAIN).content(body).header(AuthTransport.TRANSPORT_HEADER, "native")))
-						.isEqualTo(415);
+                MockHttpServletRequestBuilder invalidMedia =
+                        call(operation)
+                                .contentType(MediaType.TEXT_PLAIN)
+                                .content(body);
+
+                if (isPublic) {
+                    invalidMedia.header(
+                            AuthTransport.TRANSPORT_HEADER, "native");
+                }
+                else {
+                    invalidMedia.session(session).with(csrf());
+                }
+
+                assertThat(probe(operation, "non-JSON", invalidMedia))
+                        .isEqualTo(415);
 			}
 		}
 	}
@@ -281,7 +300,8 @@ class AuthenticationOpenApiContractTest {
 	/**
 	 * 429, 500 and 503 are injected where the real code can raise them, then each observed status must be
 	 * documented for that operation, and each documented one must be observable. Rate limits are consulted only
-	 * by {@code AuthService.register}, {@code AuthService.authenticate} and {@code AuthSessionService.ensureWebSession};
+	 * by {@code AuthService.register}, {@code AuthService.authenticate}, {@code AuthSessionService.ensureWebSession}
+	 * and {@code TcknService.register};
 	 * every collaborator, and the session lookup of authenticated requests, can meet a storage failure.
 	 */
 	@Test
@@ -293,6 +313,7 @@ class AuthenticationOpenApiContractTest {
 		doThrow(refused).when(authService).register(any(), anyString());
 		when(authService.authenticate(any(), anyString())).thenThrow(refused);
 		doThrow(refused).when(sessionService).ensureWebSession(any(), anyString());
+		doThrow(refused).when(tcknService).register(anyLong(), anyString());
 		probeAll(observed, "rate limited");
 
 		stubCollaborators(new DataAccessResourceFailureException("jdbc:mysql://secret-host"));
@@ -313,16 +334,15 @@ class AuthenticationOpenApiContractTest {
 			Set<String> failures = responses(operation).keySet().stream()
 					.filter(status -> Set.of("429", "500", "503").contains(status)).collect(Collectors.toCollection(TreeSet::new));
 			Set<String> expected = new TreeSet<>(failures);
-			// GET /me has no collaborator that can throw an unexpected exception; its 500 stays as a safety net.
-			if (operation.path().equals(AuthEndpoints.ME)) {
-				expected.remove("500");
-			}
+			// TCKN status lookup makes /me internal failures observable.
 			assertThat(observed.get(operation)).as(operation + " observed 429/500/503").isEqualTo(expected);
 		});
 	}
 
 	private void stubCollaborators(RuntimeException failure) {
-		Mockito.reset(authService, sessionService);
+		Mockito.reset(authService, sessionService, tcknService);
+		when(tcknService.isRegistered(7L)).thenThrow(failure);
+		doThrow(failure).when(tcknService).register(anyLong(), anyString());
 		doThrow(failure).when(authService).register(any(), anyString());
 		when(authService.authenticate(any(), anyString())).thenThrow(failure);
 		doThrow(failure).when(sessionService).ensureWebSession(any(), anyString());
@@ -399,6 +419,121 @@ class AuthenticationOpenApiContractTest {
 		return response;
 	}
 
+
+    @Test
+    void tcknRequestAndResponseSchemasAreStrict() {
+        Operation operation = new Operation("PUT", AuthEndpoints.TCKN);
+
+        Map<String, Object> documented = specOperations().get(operation);
+
+        Map<String, Object> requestSchema = resolve(
+                map(map(map(documented.get("requestBody"))
+                        .get("content")).get("application/json"))
+                        .get("schema"));
+
+        assertThat(requestSchema)
+                .containsEntry("type", "object")
+                .containsEntry("additionalProperties", false);
+
+        assertThat(list(requestSchema.get("required")))
+                .containsExactly("tckn");
+
+        Map<String, Object> requestProperties =
+                map(requestSchema.get("properties"));
+
+        assertThat(requestProperties.keySet())
+                .containsExactly("tckn");
+
+        assertThat(map(requestProperties.get("tckn")))
+                .containsEntry("type", "string")
+                .containsEntry("minLength", 11)
+                .containsEntry("maxLength", 11)
+                .containsEntry("pattern", "^[1-9][0-9]{10}$")
+                .containsEntry("writeOnly", true);
+
+        Map<String, Object> success = resolve(
+                responses(operation).get("200"));
+
+        Map<String, Object> responseSchema = resolve(
+                map(map(success.get("content"))
+                        .get("application/json")).get("schema"));
+
+        assertThat(responseSchema)
+                .containsEntry("type", "object")
+                .containsEntry("additionalProperties", false);
+
+        assertThat(list(responseSchema.get("required")))
+                .containsExactly("tcknRegistered");
+
+        Map<String, Object> responseProperties =
+                map(responseSchema.get("properties"));
+
+        assertThat(responseProperties.keySet())
+                .containsExactly("tcknRegistered");
+
+        assertThat(map(responseProperties.get("tcknRegistered")))
+                .containsEntry("type", "boolean")
+                .containsEntry("const", true);
+
+        assertThat(responses(operation).keySet())
+                .containsExactlyInAnyOrder(
+                        "200", "400", "401", "403", "409",
+                        "413", "415", "429", "500", "503");
+    }
+
+    @Test
+    void tcknValidationAndConflictResponsesMatchContract()
+            throws Exception {
+
+        Operation operation = new Operation("PUT", AuthEndpoints.TCKN);
+
+        MockHttpSession session = authenticatedSession();
+
+        MockHttpServletResponse malformed = probeResponse(
+                operation,
+                "malformed TCKN body",
+                call(operation).session(session).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"));
+
+        assertThat(malformed.getStatus()).isEqualTo(400);
+
+        assertThat(malformed.getContentAsString())
+                .contains("\"code\":\"INVALID_REQUEST\"");
+
+        doThrow(new AuthException(
+                AuthError.INVALID_TCKN, "tckn"))
+                .when(tcknService).register(7L, "invalid");
+
+        MockHttpServletResponse invalid = probeResponse(
+                operation,
+                "invalid TCKN",
+                call(operation).session(session).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tckn\":\"invalid\"}"));
+
+        assertThat(invalid.getStatus()).isEqualTo(400);
+
+        assertThat(invalid.getContentAsString())
+                .contains("\"code\":\"INVALID_TCKN\"")
+                .contains("\"field\":\"tckn\"");
+
+        doThrow(new AuthException(
+                AuthError.TCKN_REGISTRATION_CONFLICT))
+                .when(tcknService).register(7L, "10000000146");
+
+        MockHttpServletResponse conflict = probeResponse(
+                operation,
+                "TCKN conflict",
+                validRequest(operation, session));
+
+        assertThat(conflict.getStatus()).isEqualTo(409);
+
+        assertThat(conflict.getContentAsString())
+                .contains("\"code\":\"TCKN_REGISTRATION_CONFLICT\"")
+                .doesNotContain("10000000146");
+    }
+
 	private static boolean isAuthError(String name) {
 		return Arrays.stream(AuthError.values()).anyMatch(code -> code.name().equals(name));
 	}
@@ -409,6 +544,9 @@ class AuthenticationOpenApiContractTest {
 
 	/** Synthetic bodies; the password is "mavi bisiklet ve kırmızı kapı", escaped to keep this file ASCII. */
 	private static String body(Operation operation) {
+        if (operation.path().equals(AuthEndpoints.TCKN)) {
+            return "{\"tckn\":\"10000000146\"}";
+        }
 		String password = "mavi bisiklet ve k\u0131rm\u0131z\u0131 kap\u0131";
 		return operation.path().equals(AuthEndpoints.REGISTER)
 				? "{\"fullName\":\"Test User\",\"email\":\"patient@example.com\",\"password\":\"" + password + "\"}"
@@ -447,7 +585,8 @@ class AuthenticationOpenApiContractTest {
 	private Map<Operation, Mapping> controllerOperations() {
 		Map<Operation, Mapping> operations = new LinkedHashMap<>();
 		mappings.getHandlerMethods().forEach((info, handler) -> {
-			if (handler.getBeanType() == AuthController.class) {
+			if (handler.getBeanType() == AuthController.class
+					|| handler.getBeanType() == TcknController.class) {
 				for (String path : info.getPathPatternsCondition().getPatternValues()) {
 					info.getMethodsCondition().getMethods()
 							.forEach(method -> operations.put(new Operation(method.name(), path), new Mapping(info, handler)));
@@ -461,7 +600,7 @@ class AuthenticationOpenApiContractTest {
 		Map<Operation, Map<String, Object>> operations = new LinkedHashMap<>();
 		map(spec.get("paths")).forEach((path, item) -> map(item).forEach((method, operation) -> {
 			if (HTTP_METHODS.contains(method)) {
-				operations.put(new Operation(method.toUpperCase(), AuthEndpoints.BASE + path), map(operation));
+				operations.put(new Operation(method.toUpperCase(), String.valueOf(map(list(spec.get("servers")).get(0)).get("url")) + path), map(operation));
 			}
 		}));
 		return operations;

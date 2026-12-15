@@ -14,6 +14,7 @@ import org.springframework.http.MediaType;
 enum AuthError {
 
 	INVALID_REQUEST(400, "İstek geçersiz."),
+	INVALID_TCKN(400, "Geçerli bir T.C. kimlik numarası girin."),
 	INVALID_FULL_NAME(400, "Ad soyad 1-100 karakter olmalı ve kontrol karakteri içermemelidir."),
 	INVALID_EMAIL(400, "Geçerli bir e-posta adresi girin."),
 	PASSWORD_LENGTH(400, "Parola 15-128 karakter uzunluğunda olmalıdır."),
@@ -24,8 +25,10 @@ enum AuthError {
 	UNAUTHENTICATED(401, "Bu işlem için giriş yapmanız gerekiyor."),
 	SESSION_EXPIRED(401, "Oturumunuzun süresi doldu. Lütfen tekrar giriş yapın."),
 	FORBIDDEN(403, "Bu işlem için yetkiniz yok."),
+	TCKN_REQUIRED(403, "Profil erişimi için T.C. kimlik numarası kaydı gereklidir."),
 	CSRF_INVALID(403, "Güvenlik doğrulaması başarısız oldu. Sayfayı yenileyip tekrar deneyin."),
 	REGISTRATION_CONFLICT(409, "Kayıt tamamlanamadı. Bilgilerinizi kontrol edin veya giriş yapmayı deneyin."),
+	TCKN_REGISTRATION_CONFLICT(409, "T.C. kimlik numarası kaydı tamamlanamadı."),
 	PAYLOAD_TOO_LARGE(413, "İstek gövdesi çok büyük."),
 	RATE_LIMITED(429, "Çok fazla deneme yapıldı. Lütfen daha sonra tekrar deneyin."),
 	INTERNAL_ERROR(500, "Beklenmeyen bir hata oluştu."),

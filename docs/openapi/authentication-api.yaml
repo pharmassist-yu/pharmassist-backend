@@ -1,23 +1,23 @@
 openapi: 3.1.0
 info:
-  title: PharmAssist Authentication API
-  version: 1.0.0
-  summary: SCRUM-132 patient registration, login, logout, session and CSRF endpoints.
+  title: PharmAssist Authentication and TCKN API
+  version: 1.1.0
+  summary: SCRUM-132 authentication and SCRUM-130 TCKN registration.
   description: |
-    Client contract for the six Sprint 5 authentication endpoints. Prose reference:
+    Client contract for six authentication operations and TCKN registration. Prose reference:
     [authentication-api.md](../authentication-api.md); design: [authentication.md](../authentication.md).
     All example values are synthetic.
 
     **Transports.** A request uses exactly one credential transport:
 
-    - **Native** (React Native / Expo): send `X-Auth-Transport: native` on `POST /register` and
-      `POST /login`. Login returns the session ID only in the `X-Auth-Token` response header; send it as
-      `X-Auth-Token` on every later request. Native requests need no CSRF token; `GET /csrf` refuses
+    - **Native** (React Native / Expo): send `X-Auth-Transport: native` on `POST /auth/register` and
+      `POST /auth/login`. Login returns the session ID only in the `X-Auth-Token` response header; send it as
+      `X-Auth-Token` on every later request. Native requests need no CSRF token; `GET /auth/csrf` refuses
       them with `400 CSRF_NOT_APPLICABLE`.
     - **Web** (browser): no native header. The session ID travels only in the host-only
       `__Host-pharmassist_session` cookie (`HttpOnly; Secure; SameSite=Strict; Path=/`, no `Domain`, no
-      `Max-Age`). Every state-changing web request (`register`, `login`, `logout`, `activity`) needs the
-      `X-CSRF-TOKEN` header from `GET /csrf`. Login deletes the anonymous session and its CSRF token, so
+      `Max-Age`). Every state-changing web request (`register`, `login`, `logout`, `activity`, TCKN registration) needs the
+      `X-CSRF-TOKEN` header from `GET /auth/csrf`. Login deletes the anonymous session and its CSRF token, so
       fetch a new token after login and after logout.
 
     A request that mixes transports (a native header together with the session cookie), repeats or
@@ -25,7 +25,7 @@ info:
     rejected with `400 MIXED_AUTH_TRANSPORT` before any session is read.
 
     **Idle deadline.** A session expires 30 minutes after the last qualifying activity, measured in server
-    UTC time. Only login and `POST /activity` renew it; `GET /me`, `GET /csrf` and any other request never
+    UTC time. Only login and `POST /auth/activity` renew it; `GET /auth/me`, `GET /auth/csrf` and any other request never
     do. An expired session is deleted and answers `401 SESSION_EXPIRED`; it cannot be renewed.
 
     Every response carries `Cache-Control: no-store`. The session credential never appears in a JSON body.
@@ -33,13 +33,29 @@ info:
     **Deny by default.** Any other path or method under `/api/v1/auth` is refused: `401 UNAUTHENTICATED`
     without a session, `403 FORBIDDEN` with one (a web `POST` without a CSRF token gets
     `403 CSRF_INVALID` first).
+    **SCRUM-130: TCKN registration error codes.**
+    The shared error model includes the following outcomes
+    for the TCKN registration and profile-access integration:
+
+    - `400 INVALID_TCKN`: the submitted identifier fails validation.
+    - `403 TCKN_REQUIRED`: profile access requires a registered identifier.
+    - `409 TCKN_REGISTRATION_CONFLICT`: registration cannot be completed
+      because an identifier association conflicts with an existing record.
+      The response does not disclose the owning account or its status.
+
+    TCKN registration is available at `PUT /api/v1/profile/tckn`.
+    The profile gate requires registration before profile access.
+    Passing the gate does not grant access to otherwise denied endpoints.
+    Profile CRUD operations belong to SCRUM-133.
+
 servers:
-  - url: /api/v1/auth
+  - url: /api/v1
     description: Same origin as the backend.
 tags:
   - name: Authentication
+  - name: TCKN
 paths:
-  /register:
+  /auth/register:
     post:
       tags: [Authentication]
       operationId: register
@@ -127,7 +143,7 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
-  /login:
+  /auth/login:
     post:
       tags: [Authentication]
       operationId: login
@@ -225,7 +241,7 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
-  /logout:
+  /auth/logout:
     post:
       tags: [Authentication]
       operationId: logout
@@ -265,7 +281,7 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
-  /me:
+  /auth/me:
     get:
       tags: [Authentication]
       operationId: me
@@ -298,7 +314,7 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
-  /activity:
+  /auth/activity:
     post:
       tags: [Authentication]
       operationId: activity
@@ -332,7 +348,7 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
-  /csrf:
+  /auth/csrf:
     get:
       tags: [Authentication]
       operationId: csrf
@@ -392,6 +408,106 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /profile/tckn:
+    put:
+      tags: [TCKN]
+      operationId: registerTckn
+      summary: Register the authenticated patient's TCKN.
+      description: |
+        Available only to an authenticated, active PATIENT account.
+        Account identity comes from the server-validated session,
+        never from the request body.
+
+        The body must contain exactly one string property, tckn.
+        Duplicate JSON properties, trailing JSON tokens, unknown
+        properties and non-string values cause `400 INVALID_REQUEST`.
+
+        The identifier must consist of eleven ASCII digits, start
+        with a non-zero digit and satisfy both TCKN checksum rules.
+        This does not establish government-verified identity or
+        ownership of the submitted identifier.
+
+        Five structurally valid submissions per account are admitted
+        within a fifteen-minute window. The fifth starts a fifteen-minute
+        block. Successful, invalid, conflicting and idempotent submissions
+        are counted. Malformed bodies rejected before the service are
+        not counted. The block is shared across web and native sessions.
+
+        Registration is atomic and immutable. Repeating the same
+        identifier on the same account is idempotent. Replacing an
+        identifier or using one associated with another account is
+        refused, including identifiers associated with inactive accounts.
+
+        Responses never include the identifier, ciphertext, nonce,
+        lookup hash or owning account details.
+
+        Registration does not renew the session idle deadline.
+        Web requests require the current session cookie and CSRF token.
+        Native requests use X-Auth-Token without a CSRF token.
+
+        After registration, login and GET /api/v1/auth/me return
+        tcknRegistered true for the registered patient.
+      security:
+        - nativeToken: []
+        - webSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TcknRegistrationRequest'
+      responses:
+        '200':
+          description: Registration completed or the same registration already exists.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TcknRegistrationResponse'
+              example:
+                tcknRegistered: true
+        '400':
+          description: |
+            `INVALID_REQUEST` for invalid JSON structure or incorrect
+            field type, `INVALID_TCKN` for an invalid identifier, or
+            `MIXED_AUTH_TRANSPORT` for conflicting credential transports.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/TcknForbidden'
+        '409':
+          description: |
+            `TCKN_REGISTRATION_CONFLICT`: registration conflicts with an
+            existing association. The same response is used regardless
+            of the owning account or its status.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 components:
   securitySchemes:
     nativeToken:
@@ -399,7 +515,7 @@ components:
       in: header
       name: X-Auth-Token
       description: |
-        Native transport. The session ID returned by `POST /login`. Must appear exactly once and must not
+        Native transport. The session ID returned by `POST /auth/login`. Must appear exactly once and must not
         be combined with the session cookie. No CSRF token is needed.
     webSession:
       type: apiKey
@@ -414,7 +530,7 @@ components:
       in: header
       required: false
       description: |
-        Native clients send `native` on `POST /register` and `POST /login`, before they hold a token.
+        Native clients send `native` on `POST /auth/register` and `POST /auth/login`, before they hold a token.
         Omit it for web. Any other value, or combining it with the session cookie, answers
         `400 MIXED_AUTH_TRANSPORT`.
       schema:
@@ -425,7 +541,7 @@ components:
       in: header
       required: false
       description: |
-        Required for the web transport: the `token` from `GET /csrf` for the current session. A missing
+        Required for the web transport: the `token` from `GET /auth/csrf` for the current session. A missing
         or stale token answers `403 CSRF_INVALID`. Not needed for native requests.
       schema:
         type: string
@@ -440,6 +556,28 @@ components:
         type: integer
         minimum: 1
   schemas:
+    TcknRegistrationRequest:
+      type: object
+      additionalProperties: false
+      required: [tckn]
+      properties:
+        tckn:
+          type: string
+          writeOnly: true
+          minLength: 11
+          maxLength: 11
+          pattern: '^[1-9][0-9]{10}$'
+          description: |
+            Eleven ASCII digits with valid TCKN checksums.
+            Never trimmed, normalized or numerically coerced.
+    TcknRegistrationResponse:
+      type: object
+      additionalProperties: false
+      required: [tcknRegistered]
+      properties:
+        tcknRegistered:
+          type: boolean
+          const: true
     RegisterRequest:
       type: object
       additionalProperties: false
@@ -504,7 +642,7 @@ components:
           $ref: '#/components/schemas/Role'
         tcknRegistered:
           type: boolean
-          description: Present for `PATIENT` only; omitted for other roles. Currently always `false`.
+          description: Present for `PATIENT` only; omitted for other roles. `true` when a TCKN registration exists for the authenticated account.
     MeResponse:
       type: object
       additionalProperties: false
@@ -522,7 +660,7 @@ components:
           $ref: '#/components/schemas/Role'
         tcknRegistered:
           type: boolean
-          description: Present for `PATIENT` only; omitted for other roles. Currently always `false`.
+          description: Present for `PATIENT` only; omitted for other roles. `true` when a TCKN registration exists for the authenticated account.
     CsrfResponse:
       type: object
       additionalProperties: false
@@ -537,6 +675,7 @@ components:
       type: string
       enum:
         - INVALID_REQUEST
+        - INVALID_TCKN
         - INVALID_FULL_NAME
         - INVALID_EMAIL
         - PASSWORD_LENGTH
@@ -547,8 +686,10 @@ components:
         - UNAUTHENTICATED
         - SESSION_EXPIRED
         - FORBIDDEN
+        - TCKN_REQUIRED
         - CSRF_INVALID
         - REGISTRATION_CONFLICT
+        - TCKN_REGISTRATION_CONFLICT
         - PAYLOAD_TOO_LARGE
         - RATE_LIMITED
         - INTERNAL_ERROR
@@ -621,6 +762,18 @@ components:
             code: SESSION_EXPIRED
             message: Oturumunuzun süresi doldu. Lütfen tekrar giriş yapın.
             field: null
+    TcknForbidden:
+      description: |
+        `CSRF_INVALID` for missing or invalid web CSRF protection,
+        or `FORBIDDEN` when the authenticated account is not
+        permitted to register a TCKN.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     CsrfInvalid:
       description: |
         `CSRF_INVALID`: web request without a valid `X-CSRF-TOKEN`. Fetch a new token and retry once. A
@@ -638,7 +791,7 @@ components:
             field: null
     PayloadTooLarge:
       description: |
-        `PAYLOAD_TOO_LARGE`: the request body is larger than 4096 bytes. Every authentication `POST` is
+        `PAYLOAD_TOO_LARGE`: the request body is larger than 4096 bytes. Every authentication `POST` and TCKN registration `PUT` is
         checked before any session, CSRF check, rate limit or JSON parsing, so an oversized request is
         refused even without a valid CSRF token and is not counted against any limit. A larger declared
         `Content-Length` is refused without reading the body.
