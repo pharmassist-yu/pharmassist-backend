@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.pharmassist.backend.auth.AuthSecurityTestSupport;
 import com.pharmassist.backend.controller.PingController;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,7 +15,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(PingController.class)
-@Import(CorsConfig.class)
+@Import({ CorsConfig.class, AuthSecurityTestSupport.class })
 class CorsConfigTest {
 
 	private static final String EXPO_WEB_ORIGIN = "http://localhost:8081";

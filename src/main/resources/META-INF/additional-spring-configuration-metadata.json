@@ -4,6 +4,11 @@
       "name": "pharmassist.cors.allowed-origins",
       "type": "java.lang.String[]",
       "description": "Origins allowed to call /api/** from a browser (e.g. the Expo web dev server)."
+    },
+    {
+      "name": "pharmassist.auth.client-ip-header",
+      "type": "java.lang.String",
+      "description": "Platform-overwritten client IP header for IP rate limits: empty (TCP peer), True-Client-IP or CF-Connecting-IP. X-Forwarded-For is never trusted."
     }
   ]
 }

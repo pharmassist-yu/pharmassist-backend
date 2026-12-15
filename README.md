@@ -44,6 +44,8 @@ port 3306 before starting the backend.
 | `DB_TRUSTSTORE_URL` | Not used by local defaults | Required absolute `file:` URL for the mounted truststore, e.g. `file:/run/secrets/mysql-truststore.p12` |
 | `DB_TRUSTSTORE_PASSWORD` | Not used by local defaults | Required truststore password from runtime secrets |
 | `DB_TRUSTSTORE_TYPE` | Not used by local defaults | `PKCS12` (default and only accepted format) |
+| `PHARMASSIST_RATE_LIMIT_HMAC_KEY` | Required to start the backend (the placeholder in `.env.example` is rejected); generate a local key and never commit a real one | Required for the backend (not the migration job): standard Base64 of at least 32 bytes from a secure random source (e.g. `openssl rand -base64 32`), unique per environment, from runtime secrets. Never logged |
+| `PHARMASSIST_CLIENT_IP_HEADER` | Empty: IP rate limits use the TCP peer address | Optional: `True-Client-IP` or `CF-Connecting-IP` only, after the spoofing check in [docs/authentication-api.md](docs/authentication-api.md) §5. `X-Forwarded-For` is never trusted |
 | `PORT` | Ignored; default port remains `8080` | Hosting platform port, used when `SERVER_PORT` is absent |
 | `SERVER_PORT` | Overrides `8080` | Overrides `PORT`; default remains `8080` when both are absent |
 | `SPRING_PROFILES_ACTIVE` | Direct Maven: absent means `default`; explicit `local` or `default` accepted. Docker local target defaults to `local` | Required explicitly as exactly `staging` for the default/cloud Docker target |
@@ -207,6 +209,7 @@ PHARMASSIST_CORS_ALLOWED_ORIGINS=https://<approved-web-origin>
 DB_TRUSTSTORE_URL=file:/run/secrets/mysql-truststore.p12
 DB_TRUSTSTORE_TYPE=PKCS12
 DB_TRUSTSTORE_PASSWORD=<runtime-secret>
+PHARMASSIST_RATE_LIMIT_HMAC_KEY=<runtime-secret>
 SPRING_PROFILES_ACTIVE=staging
 SPRING_FLYWAY_ENABLED=false
 ```
@@ -336,8 +339,8 @@ resources and then applied and verified on Azure in Phase 3 on 2026-12-11.
 | Account | Purpose | Privileges (on the application schema only) |
 |---|---|---|
 | Administrator | Creates the database, users and grants; never used by the application | Provider admin account |
-| `pharmassist_migrator` | One-shot Flyway migration (V1, V2, V2.1) and history validation | `SELECT, INSERT, CREATE, INDEX, REFERENCES` on the literal application schema; `UPDATE` only on `flyway_schema_history` for Flyway's locking read; no application-table UPDATE, DELETE, ALTER, DROP, global privileges or `GRANT OPTION`; `REQUIRE SSL`; locked (`ACCOUNT LOCK`) between migrations |
-| `pharmassist_app` | Backend runtime | `SELECT, INSERT, UPDATE, DELETE` on each of the 12 application tables (11 from V1/V2 plus `sample_medication_import` from V2.1); `SELECT` only on `flyway_schema_history`; no DDL, `DROP`, `GRANT` or user management; `REQUIRE SSL` |
+| `pharmassist_migrator` | One-shot Flyway migration (V1, V2, V2.1, V3, V4, V5) and history validation | `SELECT, INSERT, CREATE, INDEX, REFERENCES` on the literal application schema; `UPDATE` only on `flyway_schema_history` for Flyway's locking read; no application-table UPDATE, DELETE, ALTER, DROP, global privileges or `GRANT OPTION`; `REQUIRE SSL`; locked (`ACCOUNT LOCK`) between migrations |
+| `pharmassist_app` | Backend runtime | `SELECT, INSERT, UPDATE, DELETE` on each of the 19 application tables (11 from V1/V2, `sample_medication_import` from V2.1, `medication_section_coverage` and `validation_record` from V3/V4, and the five SCRUM-132 authentication tables from V5); `SELECT` only on `flyway_schema_history`; no DDL, `DROP`, `GRANT` or user management; `REQUIRE SSL` |
 | `pharmassist_test` | Disposable local test fixture only | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP` on its random `pharmassist_test_<suffix>` schema only; never provisioned on Azure |
 
 The application database is created with an explicit `CHARACTER SET utf8mb4 COLLATE
@@ -520,6 +523,38 @@ SCRUM-119 acceptance test.
 V4 was revised on the SCRUM-111 branch before it reached `main` or any shared database: it now
 includes the composite key that an earlier branch-only V5 added with `ALTER TABLE`. A local
 development database that applied the earlier V4/V5 fails Flyway validation and must be recreated.
+
+### Patient authentication (SCRUM-132)
+
+V5 (`V5__create_patient_authentication_schema.sql`) creates the storage for the design in
+[docs/authentication.md](docs/authentication.md). Like V4, it declares every key, index and foreign
+key in `CREATE TABLE`, so the controlled migrator needs no `ALTER`, `UPDATE` or `DELETE`.
+
+- `user_account`: one row per account. The email is unique and compared case-insensitively. Only
+  encoded Argon2id hashes are accepted. The role is assigned by the server, and an inactive
+  account must have `deactivated_at`. The TCKN is not stored here.
+- `spring_session` and `spring_session_attributes`: the Spring Session 4.2.0 JDBC schema with
+  lowercase names. Spring Session appends an uppercase `_ATTRIBUTES` suffix to the table name, which
+  fails on MySQL servers with `lower_case_table_names=0`, so `SessionTableConfiguration` overrides the
+  five attribute queries. `spring.session.jdbc.initialize-schema=never`: Spring Session never creates tables.
+- `auth_session_activity`: the server-side 30-minute user-idle deadline, keyed by the session's
+  `primary_id`. Session ID rotation changes only `session_id`, and deleting a session cascades to
+  its attributes and activity row. `spring.session.jdbc.flush-mode=immediate` writes a new session
+  row before the request ends, so the activity row can reference it.
+- `auth_rate_limit`: persistent login, registration and anonymous-session limits, keyed by an HMAC-SHA256 subject hash.
+  No raw email or IP address is stored.
+- String foreign-key columns use the same `utf8mb4_bin` collation, as MySQL requires.
+- V5 checksum: `2075387523`.
+
+The authentication API itself is described in [docs/authentication-api.md](docs/authentication-api.md), with the OpenAPI 3.1 specification in [docs/openapi/authentication-api.yaml](docs/openapi/authentication-api.yaml):
+
+- the six `/api/v1/auth` endpoints;
+- the native `X-Auth-Transport`/`X-Auth-Token` headers;
+- the web cookie and CSRF flow;
+- the idle deadline;
+- rate limits, error codes and the approved decisions.
+
+Spring Security now denies every path that is not explicitly public. `/api/ping`, the medication endpoints and `/actuator/health` stay public.
 
 ## Cloud database decision and historical comparison
 
@@ -900,6 +935,24 @@ Maven `clean verify` with **312** tests (0 failures, errors or skips) and the SC
 test on the disposable schema (see [docs/scrum-111-acceptance.md](docs/scrum-111-acceptance.md)).
 `verify-staging.ps1` passed **32/32** checks, including Flyway V1/V2/V2.1/V3/V4 and 57 runtime
 table grants (56 DML plus history `SELECT`). No Azure connection was made.
+
+### 8. V5 staging upgrade (SCRUM-132)
+
+V5 runs after V3/V4 (SCRUM-126) under the same controlled process, with the existing migrator
+privileges. The upgrade follows the steps of section 6, with these values:
+
+| Step | Change for V5 |
+|---|---|
+| 2 | History is V1/V2/V2.1/V3/V4, all `success=1`. If V3/V4 are still pending, the same job applies them first, in order |
+| 4 | The migrator log shows a migration to version `5` and none to an earlier, already applied version |
+| 5 | V5 checksum `2075387523`; 19 application tables. Then `GRANT SELECT, INSERT, UPDATE, DELETE` on `pharmassist_staging.user_account`, `spring_session`, `spring_session_attributes`, `auth_session_activity` and `auth_rate_limit` to `'pharmassist_app'@'%'`. `SHOW GRANTS` lists 19 table DML grants plus `SELECT` on `flyway_schema_history` (77 table privileges) |
+| 7 | Startup log shows `Successfully validated 6 migrations` |
+
+The runtime needs `DELETE` on the session tables: Spring Session removes expired sessions every
+minute, and logout deletes the current session. Do not deploy a backend that includes V5 until
+these grants are in place. V5 has not been applied to Azure.
+
+The backend that includes SCRUM-132 also needs `PHARMASSIST_RATE_LIMIT_HMAC_KEY` as a runtime secret. Leave `PHARMASSIST_CLIENT_IP_HEADER` empty until the spoofing check in [docs/authentication-api.md](docs/authentication-api.md) §5 has passed.
 
 ### Sources for the historical comparison (official provider pages)
 

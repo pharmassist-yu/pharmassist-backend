@@ -1,0 +1,720 @@
+openapi: 3.1.0
+info:
+  title: PharmAssist Authentication API
+  version: 1.0.0
+  summary: SCRUM-132 patient registration, login, logout, session and CSRF endpoints.
+  description: |
+    Client contract for the six Sprint 5 authentication endpoints. Prose reference:
+    [authentication-api.md](../authentication-api.md); design: [authentication.md](../authentication.md).
+    All example values are synthetic.
+
+    **Transports.** A request uses exactly one credential transport:
+
+    - **Native** (React Native / Expo): send `X-Auth-Transport: native` on `POST /register` and
+      `POST /login`. Login returns the session ID only in the `X-Auth-Token` response header; send it as
+      `X-Auth-Token` on every later request. Native requests need no CSRF token; `GET /csrf` refuses
+      them with `400 CSRF_NOT_APPLICABLE`.
+    - **Web** (browser): no native header. The session ID travels only in the host-only
+      `__Host-pharmassist_session` cookie (`HttpOnly; Secure; SameSite=Strict; Path=/`, no `Domain`, no
+      `Max-Age`). Every state-changing web request (`register`, `login`, `logout`, `activity`) needs the
+      `X-CSRF-TOKEN` header from `GET /csrf`. Login deletes the anonymous session and its CSRF token, so
+      fetch a new token after login and after logout.
+
+    A request that mixes transports (a native header together with the session cookie), repeats or
+    blanks `X-Auth-Token`, or sends an `X-Auth-Transport` value other than `native` (case-sensitive) is
+    rejected with `400 MIXED_AUTH_TRANSPORT` before any session is read.
+
+    **Idle deadline.** A session expires 30 minutes after the last qualifying activity, measured in server
+    UTC time. Only login and `POST /activity` renew it; `GET /me`, `GET /csrf` and any other request never
+    do. An expired session is deleted and answers `401 SESSION_EXPIRED`; it cannot be renewed.
+
+    Every response carries `Cache-Control: no-store`. The session credential never appears in a JSON body.
+
+    **Deny by default.** Any other path or method under `/api/v1/auth` is refused: `401 UNAUTHENTICATED`
+    without a session, `403 FORBIDDEN` with one (a web `POST` without a CSRF token gets
+    `403 CSRF_INVALID` first).
+servers:
+  - url: /api/v1/auth
+    description: Same origin as the backend.
+tags:
+  - name: Authentication
+paths:
+  /register:
+    post:
+      tags: [Authentication]
+      operationId: register
+      summary: Public patient registration.
+      description: |
+        Creates an active `PATIENT` account. The role is assigned by the server; a `role` field, or any
+        other field not listed, is rejected with `400 INVALID_REQUEST`. No session or credential is
+        created.
+
+        Order of checks: input format, then the password blocklist, then the per-IP registration limit
+        (10 counted attempts per 15 minutes, then a 15-minute block), then Argon2id hashing and insertion.
+        Attempts that pass the format and blocklist checks are counted, whether or not they succeed.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/AuthTransport'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              fullName: Test User
+              email: patient@example.com
+              password: Example Password 2026
+      responses:
+        '201':
+          description: Account created. No session is created; the client continues with login.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+              example:
+                message: Kayıt başarılı. Giriş yapabilirsiniz.
+        '400':
+          description: |
+            `INVALID_REQUEST` (malformed JSON, missing or non-string field, unknown field such as `role`,
+            text with an unpaired surrogate),
+            `INVALID_FULL_NAME`, `INVALID_EMAIL`, `PASSWORD_LENGTH`, `PASSWORD_TOO_COMMON` or
+            `MIXED_AUTH_TRANSPORT`.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                passwordLength:
+                  value:
+                    code: PASSWORD_LENGTH
+                    message: Parola 15-128 karakter uzunluğunda olmalıdır.
+                    field: password
+                unknownField:
+                  value:
+                    code: INVALID_REQUEST
+                    message: İstek geçersiz.
+                    field: null
+        '403':
+          $ref: '#/components/responses/CsrfInvalid'
+        '409':
+          description: The email is already registered. The message gives no account details.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: REGISTRATION_CONFLICT
+                message: Kayıt tamamlanamadı. Bilgilerinizi kontrol edin veya giriş yapmayı deneyin.
+                field: null
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /login:
+    post:
+      tags: [Authentication]
+      operationId: login
+      summary: Log in with email and password.
+      description: |
+        Always starts a new session: any session sent with the request is deleted. The credential is
+        returned only in `X-Auth-Token` (native) or in `Set-Cookie` (web).
+
+        Input is checked for presence only: format problems are not reported. An email that is not a
+        valid address or a password longer than 128 code points is answered like a wrong password, with
+        `401 INVALID_CREDENTIALS`. Unknown email, wrong password and inactive account all answer the
+        identical `401 INVALID_CREDENTIALS`.
+
+        Rate limits are checked before any Argon2id work. Every attempt that reaches them is counted,
+        under a row lock, against the client IP (20 per 15 minutes) and the normalized email (5 per 15
+        minutes); unknown and implausible emails are counted exactly like existing accounts. A successful
+        login deletes the email's count and gives back its own IP attempt, so only unsuccessful (and
+        still running) attempts accumulate. When a failure uses up a window, a 15-minute block starts;
+        during it every attempt, even with the correct password, answers `429` and is not counted.
+        Requests refused with `400`, `403`, `413` or `415` are not counted.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/AuthTransport'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: patient@example.com
+              password: Example Password 2026
+      responses:
+        '200':
+          description: Logged in.
+          headers:
+            X-Auth-Token:
+              description: Native transport only. The new session ID; store it only in Expo SecureStore.
+              schema:
+                type: string
+            Set-Cookie:
+              description: |
+                Web transport only. `__Host-pharmassist_session=<session ID>; Path=/; Secure; HttpOnly;
+                SameSite=Strict`, with no `Domain` and no `Max-Age`.
+              schema:
+                type: string
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                userId: '42'
+                fullName: Test User
+                role: PATIENT
+                tcknRegistered: false
+        '400':
+          description: |
+            `INVALID_REQUEST` (malformed JSON, missing or non-string field, a blank email, an empty
+            password, an unknown field) or `MIXED_AUTH_TRANSPORT`. Not counted against any rate limit.
+            Formats and lengths are not reported here: see `401`.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: |
+            Unknown email, wrong password, inactive account, an email that is not a valid address or a
+            password longer than 128 code points. Identical for every cause; counted against both limits.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: INVALID_CREDENTIALS
+                message: Email veya parola hatalı.
+                field: null
+        '403':
+          $ref: '#/components/responses/CsrfInvalid'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /logout:
+    post:
+      tags: [Authentication]
+      operationId: logout
+      summary: Revoke the current session.
+      description: |
+        Deletes only the current session and expires its credential. No request body; any body and
+        `Content-Type` are ignored, so this operation never answers 415.
+      security:
+        - nativeToken: []
+        - webSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Session deleted.
+          headers:
+            X-Auth-Token:
+              description: Native transport only. Returned empty; delete the stored token.
+              schema:
+                type: string
+                const: ''
+            Set-Cookie:
+              description: Web transport only. Expires the session cookie (`Max-Age=0`).
+              schema:
+                type: string
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+        '400':
+          $ref: '#/components/responses/MixedTransport'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfInvalid'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /me:
+    get:
+      tags: [Authentication]
+      operationId: me
+      summary: Read the current account.
+      description: Re-validates the session and account. Does not renew the idle deadline.
+      security:
+        - nativeToken: []
+        - webSession: []
+      responses:
+        '200':
+          description: The current account.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+              example:
+                userId: '42'
+                fullName: Test User
+                email: patient@example.com
+                role: PATIENT
+                tcknRegistered: false
+        '400':
+          $ref: '#/components/responses/MixedTransport'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /activity:
+    post:
+      tags: [Authentication]
+      operationId: activity
+      summary: Report qualifying UI activity.
+      description: |
+        Restarts the 30-minute idle deadline from server time. Send it on user input in a visible
+        foreground app: immediately for the first event, then at most once per 60 seconds; never on a
+        timer. No request body; any body and `Content-Type` are ignored (never 415). The renewal is one
+        atomic statement that never moves the deadline backwards and refuses an expired session or an
+        inactive account.
+      security:
+        - nativeToken: []
+        - webSession: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Activity accepted; the idle deadline was renewed.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+        '400':
+          $ref: '#/components/responses/MixedTransport'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfInvalid'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /csrf:
+    get:
+      tags: [Authentication]
+      operationId: csrf
+      summary: Get the CSRF token for web requests.
+      description: |
+        Web transport only; available before and after login. Does not renew the idle deadline.
+
+        With a session cookie for an existing session (anonymous or authenticated), that session's token
+        is returned and nothing is counted. Without one, a new anonymous session is created and its cookie
+        set; creating it is limited to 30 new anonymous sessions per client IP in 15 minutes, followed by
+        a 15-minute block. A refused request creates no session. Fetch the token once per page load and
+        reuse the cookie.
+
+        Native requests (`X-Auth-Transport: native` or `X-Auth-Token`) need no CSRF token and are refused
+        with `400 CSRF_NOT_APPLICABLE`; no session is read, created or returned.
+      security: []
+      responses:
+        '200':
+          description: The CSRF header name and the token for the current session.
+          headers:
+            Set-Cookie:
+              description: Set only when the request had no session (new anonymous web session).
+              schema:
+                type: string
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CsrfResponse'
+              example:
+                headerName: X-CSRF-TOKEN
+                token: synthetic-csrf-token
+        '400':
+          description: '`CSRF_NOT_APPLICABLE` (native request) or `MIXED_AUTH_TRANSPORT`.'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                nativeRequest:
+                  value:
+                    code: CSRF_NOT_APPLICABLE
+                    message: Uygulama istemcileri CSRF anahtarı kullanmaz.
+                    field: null
+                mixedTransport:
+                  value:
+                    code: MIXED_AUTH_TRANSPORT
+                    message: Kimlik doğrulama yöntemi geçersiz. Çerez ve X-Auth-Token birlikte kullanılamaz.
+                    field: null
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    nativeToken:
+      type: apiKey
+      in: header
+      name: X-Auth-Token
+      description: |
+        Native transport. The session ID returned by `POST /login`. Must appear exactly once and must not
+        be combined with the session cookie. No CSRF token is needed.
+    webSession:
+      type: apiKey
+      in: cookie
+      name: __Host-pharmassist_session
+      description: |
+        Web transport. Host-only `HttpOnly; Secure; SameSite=Strict; Path=/` cookie without `Domain` or
+        `Max-Age`; JavaScript cannot read it. State-changing requests also need `X-CSRF-TOKEN`.
+  parameters:
+    AuthTransport:
+      name: X-Auth-Transport
+      in: header
+      required: false
+      description: |
+        Native clients send `native` on `POST /register` and `POST /login`, before they hold a token.
+        Omit it for web. Any other value, or combining it with the session cookie, answers
+        `400 MIXED_AUTH_TRANSPORT`.
+      schema:
+        type: string
+        enum: [native]
+    CsrfToken:
+      name: X-CSRF-TOKEN
+      in: header
+      required: false
+      description: |
+        Required for the web transport: the `token` from `GET /csrf` for the current session. A missing
+        or stale token answers `403 CSRF_INVALID`. Not needed for native requests.
+      schema:
+        type: string
+  headers:
+    CacheControl:
+      description: Always contains `no-store`.
+      schema:
+        type: string
+    RetryAfter:
+      description: Whole seconds until the block ends, rounded up.
+      schema:
+        type: integer
+        minimum: 1
+  schemas:
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [fullName, email, password]
+      properties:
+        fullName:
+          type: string
+          description: |
+            NFC-normalized and trimmed; 1-100 Unicode code points; no control or unassigned characters.
+        email:
+          type: string
+          maxLength: 254
+          description: |
+            NFC-normalized, trimmed and lowercased; ASCII address with a local part of at most 64
+            characters.
+        password:
+          type: string
+          writeOnly: true
+          description: |
+            15-128 Unicode code points after NFC normalization; never trimmed or truncated. No composition
+            rules. Rejected if it is on the bundled blocklist (case-insensitive), a single repeated
+            character, or the account's own email.
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          description: |
+            Must not be blank. NFC-normalized, trimmed and lowercased; the format is not validated.
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: |
+            Must not be empty; whitespace-only is accepted. NFC-normalized, never trimmed. No length
+            limit is reported: a password over 128 code points answers `401 INVALID_CREDENTIALS`.
+    MessageResponse:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Turkish confirmation message.
+    Role:
+      type: string
+      enum: [PATIENT, HEALTHCARE_PERSONNEL, ADMIN]
+    LoginResponse:
+      type: object
+      additionalProperties: false
+      required: [userId, fullName, role]
+      properties:
+        userId:
+          type: string
+          pattern: '^[0-9]+$'
+          description: Account ID as a decimal string.
+        fullName:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        tcknRegistered:
+          type: boolean
+          description: Present for `PATIENT` only; omitted for other roles. Currently always `false`.
+    MeResponse:
+      type: object
+      additionalProperties: false
+      required: [userId, fullName, email, role]
+      properties:
+        userId:
+          type: string
+          pattern: '^[0-9]+$'
+          description: Account ID as a decimal string.
+        fullName:
+          type: string
+        email:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        tcknRegistered:
+          type: boolean
+          description: Present for `PATIENT` only; omitted for other roles. Currently always `false`.
+    CsrfResponse:
+      type: object
+      additionalProperties: false
+      required: [headerName, token]
+      properties:
+        headerName:
+          type: string
+          const: X-CSRF-TOKEN
+        token:
+          type: string
+    ErrorCode:
+      type: string
+      enum:
+        - INVALID_REQUEST
+        - INVALID_FULL_NAME
+        - INVALID_EMAIL
+        - PASSWORD_LENGTH
+        - PASSWORD_TOO_COMMON
+        - MIXED_AUTH_TRANSPORT
+        - CSRF_NOT_APPLICABLE
+        - INVALID_CREDENTIALS
+        - UNAUTHENTICATED
+        - SESSION_EXPIRED
+        - FORBIDDEN
+        - CSRF_INVALID
+        - REGISTRATION_CONFLICT
+        - PAYLOAD_TOO_LARGE
+        - RATE_LIMITED
+        - INTERNAL_ERROR
+        - AUTH_UNAVAILABLE
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, field]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: Fixed Turkish message; never contains account details, SQL or stack traces.
+        field:
+          type: [string, 'null']
+          description: The offending request field for input validation errors; otherwise `null`.
+    DefaultError:
+      type: object
+      additionalProperties: false
+      required: [timestamp, status, error, path]
+      description: |
+        Spring Boot's default error body. Used only for `415`, which Spring MVC raises before the
+        authentication controller runs, so it has no `code` field. Contains no request content.
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+          const: 415
+        error:
+          type: string
+          const: Unsupported Media Type
+        path:
+          type: string
+          description: The request path, without query string.
+  responses:
+    MixedTransport:
+      description: '`MIXED_AUTH_TRANSPORT`: the request mixes or malforms the credential transports.'
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: MIXED_AUTH_TRANSPORT
+            message: Kimlik doğrulama yöntemi geçersiz. Çerez ve X-Auth-Token birlikte kullanılamaz.
+            field: null
+    Unauthenticated:
+      description: |
+        `UNAUTHENTICATED` (no, unknown or revoked session; inactive account or changed role) or
+        `SESSION_EXPIRED` (idle for 30 minutes or more). The session is deleted. Native clients receive an
+        empty `X-Auth-Token` when a session was deleted; clear the stored token on every 401.
+      headers:
+        X-Auth-Token:
+          description: Native transport only, when the sent session was deleted. Empty.
+          schema:
+            type: string
+            const: ''
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: SESSION_EXPIRED
+            message: Oturumunuzun süresi doldu. Lütfen tekrar giriş yapın.
+            field: null
+    CsrfInvalid:
+      description: |
+        `CSRF_INVALID`: web request without a valid `X-CSRF-TOKEN`. Fetch a new token and retry once. A
+        rejected request without a session cookie creates no session.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CSRF_INVALID
+            message: Güvenlik doğrulaması başarısız oldu. Sayfayı yenileyip tekrar deneyin.
+            field: null
+    PayloadTooLarge:
+      description: |
+        `PAYLOAD_TOO_LARGE`: the request body is larger than 4096 bytes. Every authentication `POST` is
+        checked before any session, CSRF check, rate limit or JSON parsing, so an oversized request is
+        refused even without a valid CSRF token and is not counted against any limit. A larger declared
+        `Content-Length` is refused without reading the body.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PAYLOAD_TOO_LARGE
+            message: İstek gövdesi çok büyük.
+            field: null
+    UnsupportedMediaType:
+      description: |
+        The `Content-Type` is missing or is not `application/json` (a `charset` parameter is allowed).
+        Raised by Spring MVC after the transport, body-size and CSRF checks but before the controller, so
+        no rate limit is counted, no session is created and nothing is stored. A web request without a
+        valid CSRF token answers `403 CSRF_INVALID` first. The body is Spring Boot's default error JSON,
+        not the `Error` shape; a client sending `Accept: text/html` receives an HTML error page instead.
+      headers:
+        Accept:
+          description: The supported request media type.
+          schema:
+            type: string
+            const: application/json
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DefaultError'
+          example:
+            timestamp: '2026-12-15T14:31:46.619Z'
+            status: 415
+            error: Unsupported Media Type
+            path: /api/v1/auth/login
+    RateLimited:
+      description: '`RATE_LIMITED`: a rate limit is exhausted. The attempt was not processed.'
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: RATE_LIMITED
+            message: Çok fazla deneme yapıldı. Lütfen daha sonra tekrar deneyin.
+            field: null
+    InternalError:
+      description: '`INTERNAL_ERROR`: unexpected failure; no stack trace, SQL or secret.'
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INTERNAL_ERROR
+            message: Beklenmeyen bir hata oluştu.
+            field: null
+    Unavailable:
+      description: '`AUTH_UNAVAILABLE`: authentication storage is unavailable.'
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: AUTH_UNAVAILABLE
+            message: Kimlik doğrulama hizmeti şu anda kullanılamıyor.
+            field: null

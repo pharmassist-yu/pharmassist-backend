@@ -27,7 +27,8 @@ class HealthEndpointTest {
 
 	@Test
 	void otherActuatorEndpointsAreNotExposed() throws Exception {
+		// SCRUM-132: deny by default answers before the actuator mapping (not exposed, so 404 otherwise).
 		mockMvc.perform(get("/actuator/env"))
-				.andExpect(status().isNotFound());
+				.andExpect(status().isUnauthorized());
 	}
 }

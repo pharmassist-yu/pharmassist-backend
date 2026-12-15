@@ -10,7 +10,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -55,9 +59,15 @@ class StagingConfigurationTest {
 
 	private Path truststore;
 
+	private String rateLimitKey;
+
+	private final List<String> rejectedValues = new ArrayList<>();
+
+
 	@BeforeEach
 	void createIsolatedTruststore() throws Exception {
 		BEANS_CREATED.set(0);
+		rateLimitKey = randomKey(32);
 		truststore = temporaryDirectory.resolve("mysql-truststore.p12");
 		KeyStore keyStore = KeyStore.getInstance("PKCS12");
 		keyStore.load(null, TRUSTSTORE_PASSWORD.toCharArray());
@@ -68,7 +78,7 @@ class StagingConfigurationTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = { "DB_URL", "DB_USERNAME", "DB_PASSWORD", "PHARMASSIST_CORS_ALLOWED_ORIGINS",
-			"DB_TRUSTSTORE_URL", "DB_TRUSTSTORE_PASSWORD" })
+			"DB_TRUSTSTORE_URL", "DB_TRUSTSTORE_PASSWORD", "PHARMASSIST_RATE_LIMIT_HMAC_KEY" })
 	void missingRequiredVariableFailsBeforeAnyBeanIsCreated(String variable) {
 		Map<String, Object> variables = stagingVariables();
 		variables.remove(variable);
@@ -85,7 +95,7 @@ class StagingConfigurationTest {
 
 	static Stream<Arguments> requiredVariableBlanks() {
 		return Stream.of("DB_URL", "DB_USERNAME", "DB_PASSWORD", "PHARMASSIST_CORS_ALLOWED_ORIGINS",
-				"DB_TRUSTSTORE_URL", "DB_TRUSTSTORE_PASSWORD")
+				"DB_TRUSTSTORE_URL", "DB_TRUSTSTORE_PASSWORD", "PHARMASSIST_RATE_LIMIT_HMAC_KEY")
 				.flatMap(variable -> Stream.of("", "   ").map(blank -> Arguments.of(variable, blank)));
 	}
 
@@ -244,6 +254,16 @@ class StagingConfigurationTest {
 		assertRejected(stagingVariables(),
 				Map.of("spring.datasource.hikari.data-source-properties." + property, value),
 				"DATASOURCE_TLS_PROPERTY", property);
+	}
+
+	@Test
+	void stagingLoadsTheSharedApplicationPropertiesIncludingSpringSession() {
+		// SCRUM-132: a comment directly after `#---` made the whole file local-only, so staging lost it.
+		try (ConfigurableApplicationContext context = start(stagingVariables(), Map.of())) {
+			assertThat(context.getEnvironment().getActiveProfiles()).containsExactly("staging");
+			assertThat(context.getEnvironment().getProperty("spring.session.jdbc.table-name")).isEqualTo("spring_session");
+			assertThat(context.getEnvironment().getProperty("spring.session.jdbc.flush-mode")).isEqualTo("immediate");
+		}
 	}
 
 	@Test
@@ -495,6 +515,78 @@ class StagingConfigurationTest {
 		assertRejected(variables, Map.of(), true, "DB_URL_TLS", "DB_URL");
 	}
 
+	@ParameterizedTest
+	@ValueSource(ints = { 32, 64 })
+	void acceptsARandomRateLimitKeyOfAtLeast32Bytes(int length) {
+		Map<String, Object> variables = stagingVariables();
+		variables.put("PHARMASSIST_RATE_LIMIT_HMAC_KEY", randomKey(length));
+		try (ConfigurableApplicationContext context = start(variables, Map.of())) {
+			assertThat(BEANS_CREATED).hasValue(1);
+		}
+		try (ConfigurableApplicationContext context = start(cloudRuntimeVariables(), Map.of(), true)) {
+			assertThat(BEANS_CREATED).hasValue(2);
+		}
+	}
+
+	@ParameterizedTest
+	@MethodSource("invalidRateLimitKeys")
+	void rejectsAMalformedShortOrNonRandomRateLimitKeyWithoutExposingIt(String key) {
+		rejectedValues.add(key.strip());
+		Map<String, Object> variables = stagingVariables();
+		variables.put("PHARMASSIST_RATE_LIMIT_HMAC_KEY", key);
+		assertRejected(variables, Map.of(), "RATE_LIMIT_KEY", "PHARMASSIST_RATE_LIMIT_HMAC_KEY");
+	}
+
+	static Stream<String> invalidRateLimitKeys() {
+		byte[] patterned = new byte[32];
+		for (int index = 0; index < patterned.length; index++) {
+			patterned[index] = (byte) (index % 8);
+		}
+		return Stream.of(
+				// The .env.example placeholder must never pass as a key.
+				"replace-with-base64-of-32-random-bytes",
+				"not base64 at all!",
+				" " + randomKey(32),
+				randomKey(32).replace('+', '-').replace('/', '_') + "-_",
+				randomKey(31),
+				randomKey(16),
+				Base64.getEncoder().encodeToString(new byte[32]),
+				Base64.getEncoder().encodeToString(patterned));
+	}
+
+	@Test
+	void cloudRuntimeRequiresTheRateLimitKeyBeforeAnyBeanIsCreated() {
+		Map<String, Object> variables = cloudRuntimeVariables();
+		variables.remove("PHARMASSIST_RATE_LIMIT_HMAC_KEY");
+		assertRejected(variables, Map.of(), true, "REQUIRED_VARIABLE", "PHARMASSIST_RATE_LIMIT_HMAC_KEY");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "absent", "invalid" })
+	void migrationContextNeitherRequiresNorValidatesTheRateLimitKey(String state) {
+		for (boolean cloudRuntime : new boolean[] { false, true }) {
+			Map<String, Object> variables = stagingVariables();
+			variables.put("DB_USERNAME", "pharmassist_migrator");
+			if (state.equals("absent")) {
+				variables.remove("PHARMASSIST_RATE_LIMIT_HMAC_KEY");
+			}
+			else {
+				variables.put("PHARMASSIST_RATE_LIMIT_HMAC_KEY", "not base64 at all!");
+			}
+			BEANS_CREATED.set(0);
+			try (ConfigurableApplicationContext context = start(variables, Map.of(), cloudRuntime, true)) {
+				assertThat(context).isExactlyInstanceOf(MigrationApplication.MigrationContext.class);
+				assertThat(BEANS_CREATED).hasValue(1);
+			}
+		}
+	}
+
+	private static String randomKey(int length) {
+		byte[] key = new byte[length];
+		new SecureRandom().nextBytes(key);
+		return Base64.getEncoder().encodeToString(key);
+	}
+
 	@Test
 	void dedicatedCloudMigrationContextAcceptsOnlyItsMigratorAccountWithTheExistingTlsPolicy() {
 		Map<String, Object> variables = stagingVariables();
@@ -694,6 +786,7 @@ class StagingConfigurationTest {
 		variables.put("PHARMASSIST_CORS_ALLOWED_ORIGINS", "https://app.example.test");
 		variables.put("DB_TRUSTSTORE_URL", truststore.toUri().toString());
 		variables.put("DB_TRUSTSTORE_PASSWORD", TRUSTSTORE_PASSWORD);
+		variables.put("PHARMASSIST_RATE_LIMIT_HMAC_KEY", rateLimitKey);
 		return variables;
 	}
 
@@ -782,7 +875,10 @@ class StagingConfigurationTest {
 		StringWriter trace = new StringWriter();
 		failure.printStackTrace(new PrintWriter(trace));
 		assertThat(trace.toString())
-				.doesNotContain(TEST_PASSWORD, TRUSTSTORE_PASSWORD, "synthetic-override-secret", "synthetic-url-secret");
+				.doesNotContain(TEST_PASSWORD, TRUSTSTORE_PASSWORD, "synthetic-override-secret", "synthetic-url-secret", rateLimitKey);
+		for (String rejected : rejectedValues) {
+			assertThat(trace.toString()).doesNotContain(rejected);
+		}
 	}
 
 	@TestConfiguration(proxyBeanMethods = false)

@@ -81,6 +81,18 @@ class DatabaseMigrationTest {
 		assertThat(versionKeys).isEqualTo(1);
 	}
 
+	@Test
+	void patientAuthenticationMigrationIsApplied() {
+		assertMigrationSucceeded("5");
+
+		List<String> tables = jdbcTemplate.queryForList("""
+				SELECT table_name FROM information_schema.tables
+				WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'
+				""", String.class);
+		assertThat(tables).contains("user_account", "spring_session", "spring_session_attributes",
+				"auth_session_activity", "auth_rate_limit");
+	}
+
 	private void assertMigrationSucceeded(String version) {
 		assertThat(flyway.info().applied()).anySatisfy((MigrationInfo migration) -> {
 			assertThat(migration.getVersion()).isNotNull();

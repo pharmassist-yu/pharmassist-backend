@@ -4,6 +4,7 @@
 **Scope:** Design baseline for Sprint 5 authentication APIs; no implementation or test results claimed.  
 **Architecture:** [SCRUM-48 (P-01)](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-48) · [Architecture PR #3](https://github.com/pharmassist-yu/pharmassist-backend/pull/3), AD-04, AD-05 and AD-08; Spring Boot modular monolith, React Native/Expo and MySQL 8.  
 **Diagram:** [Registration and login flows](authentication.png) · [Editable Draw.io source](authentication.drawio)
+**Implementation:** SCRUM-132 client contract and approved decisions: [authentication-api.md](authentication-api.md)
 
 **Summary:** Server-side JDBC sessions provide centralized revocation and a 30-minute user-idle deadline. Argon2id protects passwords; native clients use SecureStore and web clients use HttpOnly cookies with CSRF protection. Sprint 5 targets six authentication endpoints (including event-driven UI activity) and must validate same-origin web integration (OD-02). Full account-closure verification follows its later implementation.
 

@@ -35,13 +35,15 @@ $runSucceeded = $false
 $savedEnvironment = @{}
 $created = @{ Network = $false; Tls = $false; Data = $false }
 $fixtureDirectory = Join-Path ([IO.Path]::GetTempPath()) $prefix
-$expectedHistory = "1`t1238033334`t1`n2`t270210483`t1`n2.1`t-1481248648`t1`n3`t871703047`t1`n4`t772848217`t1"
+$expectedHistory = "1`t1238033334`t1`n2`t270210483`t1`n2.1`t-1481248648`t1`n3`t871703047`t1`n4`t772848217`t1`n5`t2075387523`t1"
 $applicationTables = @('connection_check', 'pharmaceutical_form', 'route_of_administration', 'unit',
     'active_ingredient', 'dataset_version', 'source_document', 'medication_product', 'medication_source',
     'medication_route', 'medication_active_ingredient', 'sample_medication_import', 'medication_section_coverage',
-    'validation_record')
+    'validation_record', 'user_account', 'spring_session', 'spring_session_attributes', 'auth_session_activity',
+    'auth_rate_limit')
 # Tables added after the V1/V2 baseline that the incremental upgrade scenario rolls back and re-applies.
-$upgradeTables = @('sample_medication_import', 'medication_section_coverage', 'validation_record')
+$upgradeTables = @('sample_medication_import', 'medication_section_coverage', 'validation_record', 'user_account',
+    'spring_session', 'spring_session_attributes', 'auth_session_activity', 'auth_rate_limit')
 if ($DataRepository -and -not $RunMaven) { throw '-DataRepository requires -RunMaven.' }
 if (-not $EvidenceDirectory) {
     $EvidenceDirectory = Join-Path ([Environment]::GetFolderPath('Desktop')) ("PharmAssist-SCRUM114-Evidence\" +
@@ -104,6 +106,15 @@ function New-Secret([string]$Label) {
     # The official image bootstraps root itself; quoting probes target our account-creation path.
     if ($Label -ne 'admin') { $value += ([string][char]39) + ([string][char]92) + ([string][char]36) }
     return $value
+}
+
+function New-RateLimitKey {
+    # SCRUM-132: a disposable HMAC key of 32 bytes from the OS CSPRNG. It travels only through
+    # the environment (docker --env NAME), never argv, and is scanned for in every container log.
+    $bytes = New-Object byte[] 32
+    $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $generator.GetBytes($bytes) } finally { $generator.Dispose() }
+    [Convert]::ToBase64String($bytes)
 }
 
 function ConvertTo-SqlLiteral([string]$Value) {
@@ -195,7 +206,7 @@ function Set-AppEnvironment([string]$User, [string]$Password, [string]$Url) {
 }
 
 $appEnvironment = @('SPRING_PROFILES_ACTIVE', 'DB_URL', 'DB_USERNAME', 'DB_PASSWORD', 'PHARMASSIST_CORS_ALLOWED_ORIGINS',
-    'DB_TRUSTSTORE_URL', 'DB_TRUSTSTORE_PASSWORD', 'DB_TRUSTSTORE_TYPE')
+    'DB_TRUSTSTORE_URL', 'DB_TRUSTSTORE_PASSWORD', 'DB_TRUSTSTORE_TYPE', 'PHARMASSIST_RATE_LIMIT_HMAC_KEY')
 
 function Start-Runtime([string]$Suffix, [string]$User, [string]$Password, [string]$Url = $script:stagingUrl,
                        [switch]$Publish, [hashtable]$ExtraEnvironment = @{}) {
@@ -227,7 +238,8 @@ function Invoke-Migrator([string]$Suffix, [string]$Password) {
     $containers.Add($name)
     $arguments = @('run', '--name', $name, '--network', $network,
         '--mount', "type=volume,src=$tlsVolume,dst=/run/secrets,readonly")
-    foreach ($key in $appEnvironment) { $arguments += @('--env', $key) }
+    # The migration job does not hash rate-limit subjects and is not given the HMAC key.
+    foreach ($key in ($appEnvironment | Where-Object { $_ -ne 'PHARMASSIST_RATE_LIMIT_HMAC_KEY' })) { $arguments += @('--env', $key) }
     $arguments += @('--entrypoint', 'java', $Image, '-XX:MaxRAMPercentage=75.0',
         '-Dloader.main=com.pharmassist.migration.MigrationApplication', '-cp', '/app/app.jar',
         'org.springframework.boot.loader.launch.PropertiesLauncher')
@@ -328,7 +340,9 @@ try {
     New-Item -ItemType Directory -Force -Path $EvidenceDirectory | Out-Null
     $rootPassword = New-Secret 'admin'; $migratorPassword = New-Secret 'migrator'; $appPassword = New-Secret 'app'
     $testPassword = New-Secret 'test'; $truststorePassword = New-Secret 'store'
-    $secretValues = @($rootPassword, $migratorPassword, $appPassword, $testPassword, $truststorePassword)
+    $rateLimitKey = New-RateLimitKey
+    $secretValues = @($rootPassword, $migratorPassword, $appPassword, $testPassword, $truststorePassword, $rateLimitKey)
+    Set-TestEnvironment 'PHARMASSIST_RATE_LIMIT_HMAC_KEY' $rateLimitKey
     Set-TestEnvironment 'MYSQL_ROOT_PASSWORD' $rootPassword
     Set-TestEnvironment 'DB_TRUSTSTORE_PASSWORD' $truststorePassword
     Set-TestEnvironment 'PA_NONCE' $nonce
@@ -443,7 +457,7 @@ GRANT SELECT ON $schemaGrant.* TO 'pharmassist_app'@'%';
     Assert-Check ($migration.Logs -notmatch '(?i)tomcat|netty|undertow|web server|Started BackendApplication' -and
         ($migration.Ports -eq '{}' -or $migration.Ports -eq 'null')) 'Migrator process starts no web server and publishes no port'
     $history = Get-History
-    Assert-Check ($history -eq $expectedHistory) 'Flyway V1/V2/V2.1/V3/V4 succeeded with checksums 1238033334 / 270210483 / -1481248648 / 871703047 / 772848217'
+    Assert-Check ($history -eq $expectedHistory) 'Flyway V1/V2/V2.1/V3/V4/V5 succeeded with checksums 1238033334 / 270210483 / -1481248648 / 871703047 / 772848217 / 2075387523'
     $v4Keys = (Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (@"
 SELECT
  (SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$schema' AND TABLE_NAME='medication_product' AND INDEX_NAME='uq_medication_product_dataset_version' AND NON_UNIQUE=0),
@@ -486,6 +500,12 @@ SELECT
         $name = Start-Runtime "runtime-flyway-$setting" 'pharmassist_app' $appPassword -Publish -ExtraEnvironment @{ SPRING_FLYWAY_ENABLED = $override }
         $null = Assert-RuntimeRejected $name 'CLOUD_RUNTIME_FLYWAY' "Normal cloud runtime rejects $setting Flyway-disable configuration before connecting" -BeforeConnection
     }
+    foreach ($setting in @('missing', 'invalid')) {
+        $override = if ($setting -eq 'missing') { $null } else { 'not-base64-rate-limit-key' }
+        $rule = if ($setting -eq 'missing') { 'REQUIRED_VARIABLE' } else { 'RATE_LIMIT_KEY' }
+        $name = Start-Runtime "runtime-rate-limit-key-$setting" 'pharmassist_app' $appPassword -Publish -ExtraEnvironment @{ PHARMASSIST_RATE_LIMIT_HMAC_KEY = $override }
+        $null = Assert-RuntimeRejected $name $rule "Normal cloud runtime rejects a $setting rate-limit HMAC key before connecting" -BeforeConnection
+    }
 
     # ---- Runtime with the app account and Flyway disabled.
     $runtime = Start-Runtime 'runtime' 'pharmassist_app' $appPassword -Publish
@@ -494,7 +514,7 @@ SELECT
     Assert-Check ((Invoke-RestMethod "$base/api/ping" -TimeoutSec 3).status -eq 'ok') 'Runtime /api/ping returns ok'
     $runtimeLogs = (Invoke-Docker -Arguments @('logs', $runtime)).Output
     Assert-Check ($runtimeLogs -notmatch 'Migrating schema|Successfully applied|Creating Schema History' -and
-        $runtimeLogs -match 'Successfully validated 5 migrations') 'Runtime only validates Flyway history read-only; it never migrates'
+        $runtimeLogs -match 'Successfully validated 6 migrations') 'Runtime only validates Flyway history read-only; it never migrates'
     $tls = (Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (
         "SELECT DISTINCT s.VARIABLE_VALUE FROM performance_schema.status_by_thread s JOIN performance_schema.threads t ON t.THREAD_ID=s.THREAD_ID WHERE t.PROCESSLIST_USER='pharmassist_app' AND s.VARIABLE_NAME='Ssl_version'")).Output.Trim()
     Assert-Check ($tls -match '^TLSv1\.[23]$') "Runtime sessions use verified TLS ($tls)"
@@ -561,28 +581,29 @@ FROM flyway_schema_history WHERE version='2';
         }
         Assert-Check ((Get-History) -eq $expectedHistory) ("History restored after the " + $fault.Name + ' probe')
     }
-    # ---- Incremental upgrade mirroring the live staging database (V1/V2 applied; V2.1, V3 and V4 not yet applied).
-    # Local admin fault injection only: reproduce that state, prove the runtime refuses it, then apply V2.1-V4
+    # ---- Incremental upgrade mirroring the live staging database (V1/V2 applied; V2.1, V3, V4 and V5 not yet applied).
+    # Local admin fault injection only: reproduce that state, prove the runtime refuses it, then apply V2.1-V5
     # with the same restricted migrator, unlocked only for the job, and restore the runtime grants.
     $rollback = (@($upgradeTables | ForEach-Object { "REVOKE SELECT, INSERT, UPDATE, DELETE ON $schema.$_ FROM 'pharmassist_app'@'%';" }) +
+        "DROP TABLE auth_session_activity, spring_session_attributes, auth_rate_limit, spring_session, user_account;" +
         "DROP TABLE validation_record, medication_section_coverage, sample_medication_import;" +
         "DROP INDEX uq_medication_product_dataset_version ON medication_product;" +
-        "DELETE FROM flyway_schema_history WHERE version IN ('2.1','3','4');") -join "`n"
+        "DELETE FROM flyway_schema_history WHERE version IN ('2.1','3','4','5');") -join "`n"
     Invoke-Sql -User 'root' -Password $rootPassword -Socket -Database $schema -Sql $rollback | Out-Null
     Assert-Check ((Get-History) -eq "1`t1238033334`t1`n2`t270210483`t1") 'Upgrade fixture reproduces a V1/V2-only staging database'
     $beforeUpgrade = Start-Runtime 'runtime-before-upgrade' 'pharmassist_app' $appPassword -Publish
-    $null = Assert-RuntimeRejected $beforeUpgrade 'SCHEMA_NOT_READY' 'Runtime refuses to serve a V1/V2 database before V2.1, V3 and V4 are applied'
-    $results.L1.Scenarios += 'pending V2.1-V4 upgrade: SCHEMA_NOT_READY'
+    $null = Assert-RuntimeRejected $beforeUpgrade 'SCHEMA_NOT_READY' 'Runtime refuses to serve a V1/V2 database before V2.1, V3, V4 and V5 are applied'
+    $results.L1.Scenarios += 'pending V2.1-V5 upgrade: SCHEMA_NOT_READY'
     Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql "ALTER USER 'pharmassist_migrator'@'%' ACCOUNT UNLOCK;" | Out-Null
     $upgrade = Invoke-Migrator 'migrator-upgrade' $migratorPassword
     Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql ((@($upgradeTables | ForEach-Object {
         "GRANT SELECT, INSERT, UPDATE, DELETE ON $schema.$_ TO 'pharmassist_app'@'%';" }) +
         "ALTER USER 'pharmassist_migrator'@'%' ACCOUNT LOCK;") -join "`n") | Out-Null
     Assert-Check ($upgrade.Code -eq 0 -and $upgrade.Logs -match 'MIGRATION_COMPLETE' -and $upgrade.Logs -match 'to version "2\.1' -and
-        $upgrade.Logs -match 'to version "3 ' -and $upgrade.Logs -match 'to version "4 ' -and
-        $upgrade.Logs -notmatch 'to version "(1|2) ' -and (Get-History) -eq $expectedHistory) 'Restricted migrator applies only V2.1, V3 and V4 to a V1/V2 database; V1/V2 history is unchanged'
+        $upgrade.Logs -match 'to version "3 ' -and $upgrade.Logs -match 'to version "4 ' -and $upgrade.Logs -match 'to version "5 ' -and
+        $upgrade.Logs -notmatch 'to version "(1|2) ' -and (Get-History) -eq $expectedHistory) 'Restricted migrator applies only V2.1, V3, V4 and V5 to a V1/V2 database; V1/V2 history is unchanged'
     $afterUpgrade = Start-Runtime 'runtime-after-upgrade' 'pharmassist_app' $appPassword -Publish
-    Assert-Check ($null -ne (Wait-Healthy $afterUpgrade)) 'Runtime reports health UP after V2.1-V4, the runtime grants and migrator re-lock'
+    Assert-Check ($null -ne (Wait-Healthy $afterUpgrade)) 'Runtime reports health UP after V2.1-V5, the runtime grants and migrator re-lock'
 
     $results.L1.NoHttpDuringFailures = $true
     $results.L1.NegativeScenarios = $results.L1.Scenarios.Count
