@@ -17,6 +17,7 @@ final class AuthEndpoints {
 	static final String ME = BASE + "/me";
 	static final String ACTIVITY = BASE + "/activity";
 	static final String CSRF = BASE + "/csrf";
+	static final String TCKN = "/api/v1/profile/tckn";
 
 	/**
 	 * Read-only endpoints that were public before SCRUM-132 and stay public. Every method reaches Spring MVC, so

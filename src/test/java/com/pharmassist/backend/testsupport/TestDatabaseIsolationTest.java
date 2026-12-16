@@ -544,6 +544,19 @@ class TestDatabaseIsolationTest {
 		byte[] rateLimitKey = new byte[32];
 		new SecureRandom().nextBytes(rateLimitKey);
 		variables.put("PHARMASSIST_RATE_LIMIT_HMAC_KEY", Base64.getEncoder().encodeToString(rateLimitKey));
+
+        byte[] tcknEncryptionKey = new byte[32];
+        byte[] tcknLookupKey = new byte[32];
+
+        SecureRandom random = new SecureRandom();
+        random.nextBytes(tcknEncryptionKey);
+        random.nextBytes(tcknLookupKey);
+
+        variables.put("PHARMASSIST_TCKN_ENCRYPTION_KEY",
+                Base64.getEncoder().encodeToString(tcknEncryptionKey));
+
+        variables.put("PHARMASSIST_TCKN_LOOKUP_HMAC_KEY",
+                Base64.getEncoder().encodeToString(tcknLookupKey));
 		variables.put("PHARMASSIST_TEST_DB_NONCE", NONCE);
 		variables.put("PHARMASSIST_TEST_DB_SERVER_UUID", SERVER_UUID);
 		variables.put("PHARMASSIST_TEST_DB_MANIFEST", manifest.toString());

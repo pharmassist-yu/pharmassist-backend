@@ -3,19 +3,19 @@
 **Issue:** SCRUM-132 (patient registration, login and logout API) · **Design:** [authentication.md](authentication.md) (SCRUM-105)
 **Status:** Implemented on the feature branch and verified against disposable local MySQL 8.4 only. Not deployed.
 
-This is the client contract for the six Sprint 5 authentication endpoints. Example values are synthetic.
+This is the client contract for authentication and TCKN registration. Example values are synthetic.
 The machine-readable OpenAPI 3.1 specification is [openapi/authentication-api.yaml](openapi/authentication-api.yaml).
 
 ## 1. Endpoints
 
-Base path `/api/v1/auth`. JSON over HTTPS. Request bodies must be `Content-Type: application/json`. The
+Authentication base path: `/api/v1/auth`. TCKN registration: `/api/v1/profile/tckn`. JSON over HTTPS. Request bodies must be `Content-Type: application/json`. The
 session credential is never returned in a JSON body.
 
-Every `POST` body is limited to 4096 bytes. A larger body, or a larger declared `Content-Length`, answers
+Every authentication `POST` and TCKN registration `PUT` body is limited to 4096 bytes. A larger body, or a larger declared `Content-Length`, answers
 `413 PAYLOAD_TOO_LARGE` before any session, CSRF check, rate limit or JSON parsing; it is not counted
 against any limit. The largest valid registration, even fully JSON-escaped, is about 3 KB.
 
-`POST /register` and `POST /login` answer `415 Unsupported Media Type` when `Content-Type` is missing or
+`POST /register`, `POST /login` and TCKN registration answer `415 Unsupported Media Type` when `Content-Type` is missing or
 not `application/json` (a `charset` parameter is allowed). Spring MVC raises it after the transport,
 body-size and CSRF checks and before the controller, so nothing is counted, created or stored; a web
 request without a valid CSRF token gets `403 CSRF_INVALID` first. The response carries
@@ -35,10 +35,9 @@ shape below. `POST /logout` and `POST /activity` take no body and ignore `Conten
 - `userId` is the account ID as a decimal string, as in the medication APIs.
 - `role` is `PATIENT`, `HEALTHCARE_PERSONNEL` or `ADMIN`. Public registration always creates `PATIENT`;
   a request with a `role` field (or any other unknown field) is rejected with `400 INVALID_REQUEST`.
-- `tcknRegistered` is present for patients only. It is `false` until the profile/TCKN work stores TCKNs.
+- `tcknRegistered` is present for patients only. It reflects the persisted TCKN registration state of the authenticated account.
 - Every response carries `Cache-Control: no-store`.
-- Every path that is not listed here, in the existing medication endpoints, `/api/ping` or
-  `/actuator/health` is denied: `401` without a session, `403` with one.
+- Unlisted paths remain denied by default. Existing medication endpoints, `/api/ping` and `/actuator/health` remain public. Patient profile paths additionally require TCKN registration.
 
 ## 2. Credential transports
 
@@ -75,7 +74,7 @@ The session cookie is `__Host-pharmassist_session`: `HttpOnly; Secure; SameSite=
 2. `POST /register` or `POST /login` with header `X-CSRF-TOKEN: <token>`.
 3. Login always starts a **new** session: the anonymous session, its cookie value and its CSRF token are
    deleted. Call `GET /csrf` again before the next state-changing request.
-4. `POST /activity` and `POST /logout` need the current token.
+4. `POST /activity`, `POST /logout` and TCKN registration need the current token.
 5. After logout the cookie is expired (`Max-Age=0`); call `GET /csrf` again before logging in.
 
 A missing or stale token answers `403 CSRF_INVALID`; fetch a new token and retry once. A rejected
@@ -119,12 +118,12 @@ Errors have the shape `{"code": "...", "message": "<Turkish>", "field": "<name o
 
 | Status | Codes |
 |---|---|
-| 400 | `INVALID_REQUEST`, `INVALID_FULL_NAME`, `INVALID_EMAIL`, `PASSWORD_LENGTH`, `PASSWORD_TOO_COMMON`, `MIXED_AUTH_TRANSPORT`, `CSRF_NOT_APPLICABLE` (native `GET /csrf`) |
+| 400 | `INVALID_REQUEST`, `INVALID_TCKN`, `INVALID_FULL_NAME`, `INVALID_EMAIL`, `PASSWORD_LENGTH`, `PASSWORD_TOO_COMMON`, `MIXED_AUTH_TRANSPORT`, `CSRF_NOT_APPLICABLE` (native `GET /csrf`) |
 | 401 | `INVALID_CREDENTIALS` (identical for unknown email, wrong password and inactive account), `UNAUTHENTICATED`, `SESSION_EXPIRED` |
-| 403 | `FORBIDDEN`, `CSRF_INVALID` |
-| 409 | `REGISTRATION_CONFLICT` (no account details) |
-| 413 | `PAYLOAD_TOO_LARGE` (body over 4096 bytes on any authentication `POST`) |
-| 415 | No code: Spring Boot's default error body (non-JSON `Content-Type` on `/register` or `/login`, see §1) |
+| 403 | `FORBIDDEN`, `CSRF_INVALID`, `TCKN_REQUIRED` |
+| 409 | `REGISTRATION_CONFLICT`, `TCKN_REGISTRATION_CONFLICT` (no account details) |
+| 413 | `PAYLOAD_TOO_LARGE` (body over 4096 bytes on authentication POSTs and TCKN registration PUT) |
+| 415 | No code: Spring Boot's default error body (non-JSON `Content-Type` on `/register`, `/login` or TCKN registration, see §1) |
 | 429 | `RATE_LIMITED`, with `Retry-After` in seconds |
 | 500 / 503 | `INTERNAL_ERROR` / `AUTH_UNAVAILABLE`; no stack trace, SQL or secret |
 
@@ -146,7 +145,7 @@ cannot pass a limit together.
   only unsuccessful and still-running attempts accumulate. Unknown emails, and emails that are not a
   valid address, are limited exactly like existing accounts. There is no permanent lockout.
 - A block starts when a failure uses up the window. Attempts during a block answer `429` and are not
-  counted. Requests refused with `400`, `403`, `413` or `415` are never counted.
+  counted. Requests refused before the relevant rate-limit check are not counted. TCKN has a separate limiter.
 - Sessions are created only by a successful login and by `GET /csrf` without a session. A request
   refused by the anonymous-session limit writes no session row. Web POSTs without a session cookie,
   including ones rejected with `403 CSRF_INVALID`, never create a session.
@@ -188,7 +187,7 @@ address is used.
 | Native pre-login marker | `X-Auth-Transport: native` on login/register; `X-Auth-Token` afterwards |
 | Web session cookie | `__Host-pharmassist_session` |
 | IP limits | 20 failed logins, 10 registrations and 30 new anonymous web sessions per IP per 15 minutes |
-| `tcknRegistered` | Always `false` until TCKN storage exists |
+| `tcknRegistered` | Current persisted registration state; omitted for non-patient roles |
 | Storage outage | `503 AUTH_UNAVAILABLE`, as in the medication APIs |
 | Client IP | TCP peer by default; `True-Client-IP` on Render after the check in §5 |
 
@@ -201,3 +200,23 @@ address is used.
 
 Session settings (`spring.session.*`) are fixed in `application.properties`; Spring Session's own
 30-minute timeout is only a cleanup backstop for the idle deadline.
+
+
+## 8. TCKN registration (SCRUM-130)
+
+PUT /api/v1/profile/tckn accepts exactly one string property,
+tckn, and returns HTTP 200 with tcknRegistered true.
+
+Web requires current CSRF protection.
+Native requires X-Auth-Token.
+
+Five admitted submissions per account are allowed in
+fifteen minutes. The fifth starts a fifteen-minute block.
+
+See [TCKN registration](tckn-registration.md) for the
+complete security, configuration and integration contract.
+
+Required additional runtime secrets:
+
+- PHARMASSIST_TCKN_ENCRYPTION_KEY
+- PHARMASSIST_TCKN_LOOKUP_HMAC_KEY

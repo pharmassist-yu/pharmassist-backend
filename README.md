@@ -45,6 +45,8 @@ port 3306 before starting the backend.
 | `DB_TRUSTSTORE_PASSWORD` | Not used by local defaults | Required truststore password from runtime secrets |
 | `DB_TRUSTSTORE_TYPE` | Not used by local defaults | `PKCS12` (default and only accepted format) |
 | `PHARMASSIST_RATE_LIMIT_HMAC_KEY` | Required to start the backend (the placeholder in `.env.example` is rejected); generate a local key and never commit a real one | Required for the backend (not the migration job): standard Base64 of at least 32 bytes from a secure random source (e.g. `openssl rand -base64 32`), unique per environment, from runtime secrets. Never logged |
+| `PHARMASSIST_TCKN_ENCRYPTION_KEY` | Required: independent 32-byte random Base64 key | Required runtime secret, not used by migrator |
+| `PHARMASSIST_TCKN_LOOKUP_HMAC_KEY` | Required: independent 32-byte random Base64 key | Required stable runtime secret, not used by migrator |
 | `PHARMASSIST_CLIENT_IP_HEADER` | Empty: IP rate limits use the TCP peer address | Optional: `True-Client-IP` or `CF-Connecting-IP` only, after the spoofing check in [docs/authentication-api.md](docs/authentication-api.md) §5. `X-Forwarded-For` is never trusted |
 | `PORT` | Ignored; default port remains `8080` | Hosting platform port, used when `SERVER_PORT` is absent |
 | `SERVER_PORT` | Overrides `8080` | Overrides `PORT`; default remains `8080` when both are absent |
@@ -210,6 +212,8 @@ DB_TRUSTSTORE_URL=file:/run/secrets/mysql-truststore.p12
 DB_TRUSTSTORE_TYPE=PKCS12
 DB_TRUSTSTORE_PASSWORD=<runtime-secret>
 PHARMASSIST_RATE_LIMIT_HMAC_KEY=<runtime-secret>
+PHARMASSIST_TCKN_ENCRYPTION_KEY=<independent-runtime-secret>
+PHARMASSIST_TCKN_LOOKUP_HMAC_KEY=<stable-independent-runtime-secret>
 SPRING_PROFILES_ACTIVE=staging
 SPRING_FLYWAY_ENABLED=false
 ```
@@ -339,8 +343,8 @@ resources and then applied and verified on Azure in Phase 3 on 2026-12-11.
 | Account | Purpose | Privileges (on the application schema only) |
 |---|---|---|
 | Administrator | Creates the database, users and grants; never used by the application | Provider admin account |
-| `pharmassist_migrator` | One-shot Flyway migration (V1, V2, V2.1, V3, V4, V5) and history validation | `SELECT, INSERT, CREATE, INDEX, REFERENCES` on the literal application schema; `UPDATE` only on `flyway_schema_history` for Flyway's locking read; no application-table UPDATE, DELETE, ALTER, DROP, global privileges or `GRANT OPTION`; `REQUIRE SSL`; locked (`ACCOUNT LOCK`) between migrations |
-| `pharmassist_app` | Backend runtime | `SELECT, INSERT, UPDATE, DELETE` on each of the 19 application tables (11 from V1/V2, `sample_medication_import` from V2.1, `medication_section_coverage` and `validation_record` from V3/V4, and the five SCRUM-132 authentication tables from V5); `SELECT` only on `flyway_schema_history`; no DDL, `DROP`, `GRANT` or user management; `REQUIRE SSL` |
+| `pharmassist_migrator` | One-shot Flyway migration (V1, V2, V2.1, V3, V4, V5, V6) and history validation | `SELECT, INSERT, CREATE, INDEX, REFERENCES` on the literal application schema; `UPDATE` only on `flyway_schema_history` for Flyway's locking read; no application-table UPDATE, DELETE, ALTER, DROP, global privileges or `GRANT OPTION`; `REQUIRE SSL`; locked (`ACCOUNT LOCK`) between migrations |
+| `pharmassist_app` | Backend runtime | `SELECT, INSERT, UPDATE, DELETE` on each of the 21 application tables (11 from V1/V2, `sample_medication_import` from V2.1, `medication_section_coverage` and `validation_record` from V3/V4, the five SCRUM-132 authentication tables from V5, and two SCRUM-130 tables from V6); `SELECT` only on `flyway_schema_history`; no DDL, `DROP`, `GRANT` or user management; `REQUIRE SSL` |
 | `pharmassist_test` | Disposable local test fixture only | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP` on its random `pharmassist_test_<suffix>` schema only; never provisioned on Azure |
 
 The application database is created with an explicit `CHARACTER SET utf8mb4 COLLATE
@@ -548,13 +552,23 @@ key in `CREATE TABLE`, so the controlled migrator needs no `ALTER`, `UPDATE` or 
 
 The authentication API itself is described in [docs/authentication-api.md](docs/authentication-api.md), with the OpenAPI 3.1 specification in [docs/openapi/authentication-api.yaml](docs/openapi/authentication-api.yaml):
 
-- the six `/api/v1/auth` endpoints;
+- the six `/api/v1/auth` endpoints and `PUT /api/v1/profile/tckn`;
 - the native `X-Auth-Transport`/`X-Auth-Token` headers;
 - the web cookie and CSRF flow;
 - the idle deadline;
 - rate limits, error codes and the approved decisions.
 
 Spring Security now denies every path that is not explicitly public. `/api/ping`, the medication endpoints and `/actuator/health` stay public.
+
+### TCKN registration (SCRUM-130)
+
+V6 creates patient_tckn and tckn_rate_limit.
+Its locally verified checksum is -605039843.
+
+The runtime requires independent encryption and lookup keys.
+Never regenerate a deployed lookup key during redeployment.
+
+See [TCKN registration](docs/tckn-registration.md).
 
 ## Cloud database decision and historical comparison
 
@@ -953,6 +967,26 @@ minute, and logout deletes the current session. Do not deploy a backend that inc
 these grants are in place. V5 has not been applied to Azure.
 
 The backend that includes SCRUM-132 also needs `PHARMASSIST_RATE_LIMIT_HMAC_KEY` as a runtime secret. Leave `PHARMASSIST_CLIENT_IP_HEADER` empty until the spoofing check in [docs/authentication-api.md](docs/authentication-api.md) §5 has passed.
+
+### 9. V6 staging upgrade (SCRUM-130)
+
+Pending separate migration authorization.
+
+| Check | Expected V6 state |
+|---|---|
+| Migration history | V1 through V5 unchanged; V6 success=1 |
+| V6 checksum | -605039843 |
+| Application tables | 21 |
+| New runtime grants | SELECT, INSERT, UPDATE, DELETE on patient_tckn and tckn_rate_limit |
+| Total privileges | 84 application DML plus history SELECT |
+| Migrator | Existing restricted permissions; locked after migration |
+| Runtime | Independent TCKN encryption and lookup keys |
+| Readiness | Seven validated migrations |
+
+These counts apply to a release ending at V6.
+Recalculate them if later migrations are included.
+
+V6 has not been applied to Azure.
 
 ### Sources for the historical comparison (official provider pages)
 
