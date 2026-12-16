@@ -1,5 +1,16 @@
 package com.pharmassist.backend.auth;
 
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.context.ApplicationContext;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextImpl;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+
 import org.mockito.Mockito;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -12,6 +23,16 @@ import org.springframework.context.annotation.Import;
 @TestConfiguration(proxyBeanMethods = false)
 @Import(SecurityConfiguration.class)
 public class AuthSecurityTestSupport {
+
+	public static MockHttpSession patient(ApplicationContext context, long accountId) {
+		MockHttpSession session = new MockHttpSession();
+		session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY,
+				new SecurityContextImpl(UsernamePasswordAuthenticationToken.authenticated(Long.toString(accountId), null,
+						List.of(new SimpleGrantedAuthority("ROLE_PATIENT")))));
+		Mockito.when(context.getBean(AuthSessionRepository.class).find(session.getId())).thenReturn(Optional.of(
+				new AuthSessionRepository.SessionAccount(accountId, "patient@example.invalid", "Test", "PATIENT", true, Instant.now())));
+		return session;
+	}
 
 	@Bean
 	AuthSessionRepository authSessionRepository() {

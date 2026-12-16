@@ -47,6 +47,8 @@ port 3306 before starting the backend.
 | `PHARMASSIST_RATE_LIMIT_HMAC_KEY` | Required to start the backend (the placeholder in `.env.example` is rejected); generate a local key and never commit a real one | Required for the backend (not the migration job): standard Base64 of at least 32 bytes from a secure random source (e.g. `openssl rand -base64 32`), unique per environment, from runtime secrets. Never logged |
 | `PHARMASSIST_TCKN_ENCRYPTION_KEY` | Required: independent 32-byte random Base64 key | Required runtime secret, not used by migrator |
 | `PHARMASSIST_TCKN_LOOKUP_HMAC_KEY` | Required: independent 32-byte random Base64 key | Required stable runtime secret, not used by migrator |
+| `PHARMASSIST_PROFILE_KEK` | Optional: unset keeps every health-profile read and write at 503 `PROFILE_UNAVAILABLE` | Required for the health profile (NFR-3.2): standard Base64 of exactly 32 secure random bytes, independent of the TCKN and rate-limit keys. A set but invalid or reused value stops startup. Keep it stable and backed up: losing it makes stored profiles unreadable. Not used by migrator |
+| `PHARMASSIST_ICD_CLIENT_ID` / `PHARMASSIST_ICD_CLIENT_SECRET` | Optional: unset keeps condition search and new condition selections at 503; saved conditions stay readable | WHO ICD-API v2 OAuth2 client credentials (free registration at icd.who.int/icdapi). Both are required together. Condition search text is sent to WHO without account identifiers. ICD-11 content is CC BY-ND 3.0 IGO: show code, title and URI unchanged and credit WHO. Not used by migrator |
 | `PHARMASSIST_CLIENT_IP_HEADER` | Empty: IP rate limits use the TCP peer address | Optional: `True-Client-IP` or `CF-Connecting-IP` only, after the spoofing check in [docs/authentication-api.md](docs/authentication-api.md) §5. `X-Forwarded-For` is never trusted |
 | `PORT` | Ignored; default port remains `8080` | Hosting platform port, used when `SERVER_PORT` is absent |
 | `SERVER_PORT` | Overrides `8080` | Overrides `PORT`; default remains `8080` when both are absent |
@@ -214,6 +216,9 @@ DB_TRUSTSTORE_PASSWORD=<runtime-secret>
 PHARMASSIST_RATE_LIMIT_HMAC_KEY=<runtime-secret>
 PHARMASSIST_TCKN_ENCRYPTION_KEY=<independent-runtime-secret>
 PHARMASSIST_TCKN_LOOKUP_HMAC_KEY=<stable-independent-runtime-secret>
+PHARMASSIST_PROFILE_KEK=<stable-independent-runtime-secret>
+PHARMASSIST_ICD_CLIENT_ID=<runtime-secret>
+PHARMASSIST_ICD_CLIENT_SECRET=<runtime-secret>
 SPRING_PROFILES_ACTIVE=staging
 SPRING_FLYWAY_ENABLED=false
 ```
@@ -343,8 +348,8 @@ resources and then applied and verified on Azure in Phase 3 on 2026-12-11.
 | Account | Purpose | Privileges (on the application schema only) |
 |---|---|---|
 | Administrator | Creates the database, users and grants; never used by the application | Provider admin account |
-| `pharmassist_migrator` | One-shot Flyway migration (V1, V2, V2.1, V3, V4, V5, V6) and history validation | `SELECT, INSERT, CREATE, INDEX, REFERENCES` on the literal application schema; `UPDATE` only on `flyway_schema_history` for Flyway's locking read; no application-table UPDATE, DELETE, ALTER, DROP, global privileges or `GRANT OPTION`; `REQUIRE SSL`; locked (`ACCOUNT LOCK`) between migrations |
-| `pharmassist_app` | Backend runtime | `SELECT, INSERT, UPDATE, DELETE` on each of the 21 application tables (11 from V1/V2, `sample_medication_import` from V2.1, `medication_section_coverage` and `validation_record` from V3/V4, the five SCRUM-132 authentication tables from V5, and two SCRUM-130 tables from V6); `SELECT` only on `flyway_schema_history`; no DDL, `DROP`, `GRANT` or user management; `REQUIRE SSL` |
+| `pharmassist_migrator` | One-shot Flyway migration (V1, V2, V2.1, V3, V4, V5, V6, V7, V8) and history validation | `SELECT, INSERT, CREATE, INDEX, REFERENCES` on the literal application schema; `UPDATE` only on `flyway_schema_history` for Flyway's locking read; no application-table UPDATE, DELETE, ALTER, DROP, global privileges or `GRANT OPTION`; `REQUIRE SSL`; locked (`ACCOUNT LOCK`) between migrations |
+| `pharmassist_app` | Backend runtime | `SELECT, INSERT, UPDATE, DELETE` on each of the 26 application tables (11 from V1/V2, `sample_medication_import` from V2.1, `medication_section_coverage` and `validation_record` from V3/V4, the five SCRUM-132 authentication tables from V5, two SCRUM-130 tables from V6, three SCRUM-133 profile tables from V7, and two SCRUM-133 excipient dictionary tables from V8); `SELECT` only on `flyway_schema_history`; no DDL, `DROP`, `GRANT` or user management; `REQUIRE SSL` |
 | `pharmassist_test` | Disposable local test fixture only | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP` on its random `pharmassist_test_<suffix>` schema only; never provisioned on Azure |
 
 The application database is created with an explicit `CHARACTER SET utf8mb4 COLLATE
@@ -569,6 +574,20 @@ The runtime requires independent encryption and lookup keys.
 Never regenerate a deployed lookup key during redeployment.
 
 See [TCKN registration](docs/tckn-registration.md).
+
+### Patient health profile (SCRUM-133)
+
+See the [profile API](docs/openapi/profile-api.yaml) and [verification and dependency checklist](docs/scrum-133-verification.md).
+The application checks the authenticated patient against V6 before profile access. Encrypted profile reads
+and writes require a unique profile key provider. TCKN keys must never be used as profile keys.
+Use `powershell -NoProfile -File .\scripts\verify-profile-offline.ps1` for the cached, DB-independent suite.
+On 2026-12-16 the local disposable MySQL 8.4.13 run passed:
+
+- `verify-privilege-separation.ps1 -RunMaven` with an image built from the working tree: 105/105 checks, including V5 → V6 → V7 → V8.
+- Maven: 1167 tests, including 130 MySQL tests in the 11 required database classes, with 0 failures, errors or skips.
+
+It used test keys only. It is not evidence of a production key provider, condition or excipient catalog, client
+integration, acceptance tests or an Azure migration.
 
 ## Cloud database decision and historical comparison
 
@@ -983,8 +1002,12 @@ Pending separate migration authorization.
 | Runtime | Independent TCKN encryption and lookup keys |
 | Readiness | Seven validated migrations |
 
-These counts apply to a release ending at V6.
-Recalculate them if later migrations are included.
+These counts apply to a release ending at V6. For a build containing V7, require eight successful
+migrations including V2.1, with V6 before V7 (expected V7 checksum `-553852777`). The three additional
+tables are `patient_health_profile`, `patient_profile_list_state` and `patient_profile_entry`.
+A build containing V8 requires nine successful migrations (expected V8 checksum `1975835585`) and adds
+`excipient` and `excipient_source`. The V8 fixture expects 26 application tables, 104 DML privileges and one history SELECT.
+These are verification targets. Applying migrations requires separate authorization.
 
 V6 has not been applied to Azure.
 

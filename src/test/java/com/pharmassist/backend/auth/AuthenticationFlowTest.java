@@ -42,12 +42,14 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import com.pharmassist.backend.testsupport.IsolatedDatabaseTest;
 
 /**
- * SCRUM-132 and SCRUM-130 end to end against the disposable V6 schema: registration, web and native login, rotation,
+ * SCRUM-132, SCRUM-130 and SCRUM-133 against the disposable V7 schema: registration, web and native login, rotation,
  * logout, the 30-minute idle deadline, activity renewal, inactive accounts and persistent rate limits.
  * Not transactional: Spring Session commits in its own transactions, so rows are removed after each test.
  */
 @IsolatedDatabaseTest
 @AutoConfigureMockMvc
+// Reuse the existing ephemeral test key fixture. No external key service or production secrets.
+@org.springframework.context.annotation.Import(com.pharmassist.backend.profile.ProfileEncryptionServiceTest.TestKeys.class)
 @ExtendWith(OutputCaptureExtension.class)
 class AuthenticationFlowTest {
 
@@ -79,6 +81,9 @@ class AuthenticationFlowTest {
 	@AfterEach
 	void removeSyntheticRows() {
 		for (String email : emails) {
+			for (String table : List.of("patient_profile_entry", "patient_profile_list_state", "patient_health_profile")) {
+				jdbc.update("DELETE p FROM " + table + " p JOIN user_account u ON u.account_id=p.account_id WHERE u.email=?", email);
+			}
 			jdbc.update("""
 					DELETE s FROM spring_session s
 					JOIN auth_session_activity a ON a.session_primary_id = s.primary_id
@@ -729,10 +734,12 @@ class AuthenticationFlowTest {
                 .andExpect(jsonPath("$.tcknRegistered")
                         .value(true));
 
-        // The prerequisite passes, but the profile endpoint
-        // remains denied until SCRUM-133 adds authorization.
+        // The catalog is gated by registration but needs no profile encryption key.
+        mvc.perform(get("/api/v1/profile/catalog/dose-units")
+                .cookie(session.cookie()))
+                .andExpect(status().isOk());
 
-        mvc.perform(get("/api/v1/profile")
+        mvc.perform(get("/api/v1/profile/unmapped")
                 .cookie(session.cookie()))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code")
@@ -1079,6 +1086,58 @@ class AuthenticationFlowTest {
 
         assertThat(tcknRecords(first)).isEqualTo(1);
         assertThat(tcknRecords(other)).isZero();
+    }
+
+    @Test
+    void registeredProfileSurvivesReloginAndRejectsInvalidAndForeignWrites() throws Exception {
+        String email = registered();
+        String owner = nativeLogin(email);
+        String other = nativeLogin(registered());
+        String profile = "/api/v1/profile";
+        String personal = profile + "/demographics";
+        String body = """
+                {"birthDate":"2000-02-29","sex":"FEMALE","pregnant":false,"breastfeeding":null}
+                """;
+        mvc.perform(nativeJson(put(personal), body).header(AuthTransport.TOKEN_HEADER, owner)
+                        .header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("TCKN_REQUIRED"));
+        assertThat(count("SELECT COUNT(*) FROM patient_health_profile p JOIN user_account u ON u.account_id=p.account_id WHERE u.email=?", email))
+                .isZero();
+        mvc.perform(nativeTckn(owner, FIRST_TCKN)).andExpect(status().isOk());
+        mvc.perform(nativeTckn(other, SECOND_TCKN)).andExpect(status().isOk());
+        mvc.perform(nativeJson(put(profile + "/conditions/status"), "{\"status\":\"NONE_REPORTED\"}")
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("NONE_REPORTED"));
+        mvc.perform(nativeJson(put(personal), body).header(AuthTransport.TOKEN_HEADER, owner)
+                        .header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isOk()).andExpect(header().string(HttpHeaders.ETAG, "\"1\""));
+        mvc.perform(nativeJson(put(personal), body.replace("2000", "2001")).header(AuthTransport.TOKEN_HEADER, owner)
+                        .header(HttpHeaders.IF_MATCH, "\"1\""))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BIRTH_DATE_INVALID"));
+        mvc.perform(get(profile).header(AuthTransport.TOKEN_HEADER, other))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.demographics.version").value(0))
+                .andExpect(jsonPath("$.conditions.status").value("NOT_RECORDED"))
+                .andExpect(jsonPath("$.demographics.birthDate").isEmpty());
+        mvc.perform(nativeJson(put(personal), body).header(AuthTransport.TOKEN_HEADER, other)
+                        .header(HttpHeaders.IF_MATCH, "\"1\""))
+                .andExpect(status().isPreconditionFailed());
+        mvc.perform(post(AuthEndpoints.LOGOUT).header(AuthTransport.TOKEN_HEADER, owner))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(profile).header(AuthTransport.TOKEN_HEADER, nativeLogin(email)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.demographics.version").value(1))
+                .andExpect(jsonPath("$.conditions.status").value("NONE_REPORTED"))
+                .andExpect(jsonPath("$.conditions.version").value(1))
+                .andExpect(jsonPath("$.demographics.birthDate").value("2000-02-29"))
+                .andExpect(jsonPath("$.demographics.age").isNumber())
+                .andExpect(jsonPath("$.demographics.sex").value("FEMALE"))
+                .andExpect(jsonPath("$.demographics.pregnant").value(false))
+                .andExpect(jsonPath("$.demographics.breastfeeding").isEmpty());
+        mvc.perform(nativeJson(put(personal), body.replace("FEMALE", "OTHER")).header(AuthTransport.TOKEN_HEADER, other)
+                        .header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("sex"));
+        mvc.perform(get(profile).header(AuthTransport.TOKEN_HEADER, other))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.demographics.version").value(0))
+                .andExpect(jsonPath("$.demographics.sex").isEmpty());
     }
 
     private static String tcknBody(String identifier) {

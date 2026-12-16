@@ -280,7 +280,7 @@ class AuthControllerHttpTest {
 			"""
 			{"fullName":"Test User","email":"a@example.com","password":"mavi bisiklet ve kırmızı kapı","role":"PATIENT"}""",
 			"{\"fullName\":\"Test User\",\"email\":\"a@example.com\"}", "{\"fullName\":1,\"email\":\"a@example.com\",\"password\":\"x\"}",
-			"[]", "not json", "" })
+			"{\"fullName\":1.5,\"email\":\"a@example.com\",\"password\":\"x\"}", "[]", "not json", "" })
 	void invalidRegistrationBodiesAre400AndReachNoService(String body) throws Exception {
 		mvc.perform(json(post(AuthEndpoints.REGISTER), body).with(csrf())).andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.code").value("INVALID_REQUEST"));

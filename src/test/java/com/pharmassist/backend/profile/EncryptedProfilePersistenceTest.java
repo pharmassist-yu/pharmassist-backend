@@ -1,0 +1,273 @@
+package com.pharmassist.backend.profile;
+
+import static com.pharmassist.backend.profile.ProfileRecords.*;
+import static com.pharmassist.backend.profile.ProfileRepositoryTest.login;
+import static org.assertj.core.api.Assertions.*;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.pharmassist.backend.medication.ActiveIngredientCatalog;
+import com.pharmassist.backend.medication.ExcipientCatalog;
+import com.pharmassist.backend.profile.DemographicsInput.Demographics;
+import com.pharmassist.backend.profile.MedicationInput.*;
+import com.pharmassist.backend.testsupport.IsolatedDatabaseTest;
+import com.pharmassist.backend.auth.TcknRegistrationStatus;
+
+/** Requires the project's verified disposable MySQL fixture. Test doubles are private to this instance. */
+@IsolatedDatabaseTest
+@Transactional
+class EncryptedProfilePersistenceTest {
+	@Autowired ProfileCatalogResolver catalogs;
+	@Autowired JdbcTemplate jdbc;
+	@Autowired PlatformTransactionManager manager;
+	private ProfileRepository repo;
+	private long first;
+	private long second;
+
+	@BeforeEach
+	void setup() {
+		first = account();
+		second = account();
+		repo = ProfileRepositoryTest.repository(jdbc, manager,
+				ProfileEncryptionServiceTest.encryption(new ProfileEncryptionServiceTest.TestKeys()),
+				id -> id == first || id == second);
+		login(first, "ROLE_PATIENT");
+	}
+
+	@AfterEach
+	void clear() {
+		SecurityContextHolder.clearContext();
+	}
+
+	private long account() {
+		String email = UUID.randomUUID() + "@example.invalid";
+		jdbc.update("""
+				INSERT INTO user_account (email, full_name, password_hash, role)
+				VALUES (?, 'Synthetic Patient', '$argon2id$synthetic', 'PATIENT')
+				""", email);
+		return jdbc.queryForObject("SELECT account_id FROM user_account WHERE email=?", Long.class, email);
+	}
+
+	@Test
+	void realActiveLookupGuardsEncryptedAddUpdateAndRemoval() {
+		var beans = new StaticListableBeanFactory();
+		beans.addBean("registration", (TcknRegistrationStatus) id -> id == first);
+		var storage = new ProfileRepository(jdbc, ProfileEncryptionServiceTest.encryption(new ProfileEncryptionServiceTest.TestKeys()),
+				beans.getBeanProvider(TcknRegistrationStatus.class), manager, catalogs);
+		var service = new ProfileListService(storage);
+		long a = ingredient();
+		long b = ingredient();
+		var options = new ActiveIngredientCatalog(jdbc).list().stream().map(ActiveIngredientCatalog.Ingredient::activeIngredientId).toList();
+		assertThat(options).contains(a, b);
+		var added = service.add(Kind.ACTIVE, 0, Map.of("type", "ACTIVE", "activeIngredientId", a));
+		UUID id = added.entries().getFirst().id();
+		assertThat(service.list(Kind.ACTIVE)).isEqualTo(added);
+		assertThat(service.list(Kind.EXCIPIENT).status()).isEqualTo(Status.NOT_RECORDED);
+		service.update(Kind.ACTIVE, 1, id, 1, Map.of("type", "ACTIVE", "activeIngredientId", b));
+		assertThat(service.list(Kind.ACTIVE).entries()).containsExactly(new Entry(id, 2, new ActiveAllergy(b)));
+		service.delete(Kind.ACTIVE, 2, id, 2);
+		assertThat(service.list(Kind.ACTIVE).status()).isEqualTo(Status.NOT_RECORDED);
+		assertThatThrownBy(() -> service.add(Kind.ACTIVE, 3, Map.of("ingredientId", Long.MAX_VALUE)))
+				.hasMessage("INVALID_REFERENCE");
+		assertThat(service.list(Kind.ACTIVE).version()).isEqualTo(3);
+	}
+
+	private long ingredient() {
+		String label = "synthetic-" + UUID.randomUUID();
+		jdbc.update("INSERT INTO active_ingredient (standard_name, name_tr) VALUES (?, ?)", label, label);
+		return jdbc.queryForObject("SELECT ingredient_id FROM active_ingredient WHERE standard_name=?", Long.class, label);
+	}
+
+	@Test
+	void personalDataSurvivesSessionChangeAndNeverAppearsInTheStoredPayload() {
+		var data = new Demographics(LocalDate.of(1992, 2, 29), "synthetic-marker", false, null);
+		var saved = repo.saveDemographics(0, data);
+		assertThat(saved.version()).isOne();
+		byte[] envelope = jdbc.queryForObject("SELECT sealed_payload FROM patient_health_profile WHERE account_id=?",
+				byte[].class, first);
+		assertThat(new String(envelope, java.nio.charset.StandardCharsets.ISO_8859_1)).doesNotContain("synthetic-marker", "1992-02-29");
+		login(second, "ROLE_PATIENT");
+		assertThat(repo.demographics().version()).isZero();
+		login(first, "ROLE_PATIENT");
+		assertThat(repo.demographics()).isEqualTo(saved);
+		repo.saveDemographics(1, new Demographics(null, null, null, false));
+		assertThatThrownBy(() -> repo.saveDemographics(1, data)).hasMessage("CONFLICT");
+		assertThat(repo.demographics().data().birthDate()).isNull();
+	}
+
+	@Test
+	void independentListsPreserveStatesAndItemVersions() {
+		for (Item item : List.of(new Condition(12), new ActiveAllergy(12), new ExcipientAllergy(12),
+				new Medication(13, 3, new Dosage(new BigDecimal("0.125"), 1, FrequencyType.AS_NEEDED, null, null, null)))) {
+			Kind kind = item.kind();
+			assertThat(repo.list(kind).status()).isEqualTo(Status.NOT_RECORDED);
+			repo.declare(kind, 0, Status.NONE_REPORTED);
+			assertThat(repo.list(kind).status()).isEqualTo(Status.NONE_REPORTED);
+			var added = repo.add(1, item);
+			assertThat(repo.list(kind)).isEqualTo(added);
+			var id = added.entries().getFirst().id();
+			repo.replace(2, id, 1, item);
+			assertThat(repo.list(kind).entries().getFirst().version()).isEqualTo(2);
+			repo.remove(kind, 3, id, 2);
+			assertThat(repo.list(kind)).isEqualTo(new Snapshot(kind, 4, Status.NOT_RECORDED, List.of()));
+		}
+	}
+
+	@Test
+	void anotherPatientCannotReadOrDeleteAnEntryEvenWithItsExactIdAndVersions() {
+		var firstList = repo.add(0, new Condition(1));
+		login(second, "ROLE_PATIENT");
+		assertThat(repo.list(Kind.CONDITION).entries()).isEmpty();
+		var secondList = repo.add(0, new Condition(2));
+		assertThatThrownBy(() -> repo.remove(Kind.CONDITION, 1, firstList.entries().getFirst().id(), 1))
+				.hasMessage("CONFLICT");
+		assertThat(repo.list(Kind.CONDITION)).isEqualTo(secondList);
+		login(first, "ROLE_PATIENT");
+		assertThat(repo.list(Kind.CONDITION)).isEqualTo(firstList);
+	}
+
+	@Test
+	void duplicateAndStaleEditsNeverChangeTheSavedList() {
+		var saved = repo.add(0, new ExcipientAllergy(1));
+		var id = saved.entries().getFirst().id();
+		assertThatThrownBy(() -> repo.add(1, new ExcipientAllergy(1))).hasMessage("DUPLICATE");
+		assertThatThrownBy(() -> repo.declare(Kind.EXCIPIENT, 1, Status.NONE_REPORTED)).hasMessage("INVALID_STATE");
+		assertThatThrownBy(() -> repo.replace(1, id, 2, new ExcipientAllergy(2))).hasMessage("CONFLICT");
+		assertThatThrownBy(() -> repo.remove(Kind.EXCIPIENT, 0, id, 1)).hasMessage("CONFLICT");
+		assertThat(repo.list(Kind.EXCIPIENT)).isEqualTo(saved);
+	}
+
+	@Autowired com.pharmassist.backend.medication.ProfileMedicationCatalog medications;
+
+	@Test
+	void reviewedMedicationUsesDatabaseUnitAndRetainsSnapshotAfterWithdrawal() {
+		String token = UUID.randomUUID().toString().substring(0, 8);
+		long form = insert("INSERT INTO pharmaceutical_form(code,name_tr) VALUES (?, 'Synthetic')", "f" + token);
+		long unit = insert("INSERT INTO unit(code,dimension,factor_to_base) VALUES (?, 'MASS', 1)", "u" + token);
+		long dataset = insert("INSERT INTO dataset_version(version_label) VALUES (?)", "v" + token);
+		long source = insert("""
+				INSERT INTO source_document(document_type,title,url,document_version_date,access_date,last_review_date,file_sha256)
+				VALUES ('SMPC_KUB','Synthetic',?,'2026-01-01','2026-01-02','2026-01-03',?)
+				""", "https://example.invalid/" + token, "0".repeat(64));
+		long product = insert("""
+				INSERT INTO medication_product(product_name,form_id,is_combination,primary_source_id,dataset_version_id,
+					validation_status,last_review_date) VALUES (?, ?, 0, ?, ?, 'VERIFIED','2026-01-03')
+				""", "Synthetic-" + token, form, source, dataset);
+		jdbc.update("INSERT INTO medication_source(medication_id, source_id) VALUES (?,?)", product, source);
+		jdbc.update("""
+				INSERT INTO validation_record(medication_id,reviewer,review_date,outcome,checked_fields,dataset_version_id)
+				VALUES (?, 'Synthetic', '2026-01-03', 'APPROVED', JSON_ARRAY('record'), ?)
+				""", product, dataset);
+		var service = new ProfileMedicationService(repo, medications);
+		var input = new java.util.HashMap<String, Object>(Map.of("medicationId", product, "doseUnitId", unit,
+				"doseValue", BigDecimal.ONE, "frequencyType", "REGULAR", "intervalUnit", "DAY",
+				"intervalValue", 1, "doseCount", 1));
+		var saved = service.add(0, input);
+		UUID id = saved.entries().getFirst().id();
+		assertThatThrownBy(() -> service.add(1, input)).hasMessage("DUPLICATE");
+		var invalidDose = new java.util.HashMap<>(input);
+		invalidDose.remove("medicationId");
+		long time = insert("INSERT INTO unit(code,dimension,factor_to_base) VALUES (?, 'TIME', 1)", "t" + token);
+		invalidDose.put("doseUnitId", time);
+		assertThatThrownBy(() -> service.update(1, id, 1, invalidDose)).hasMessage("INVALID_UNIT");
+		assertThat(repo.list(Kind.MEDICATION)).isEqualTo(saved);
+		jdbc.update("UPDATE medication_product SET validation_status='WITHDRAWN' WHERE medication_id=?", product);
+		assertThat(medications.product(product)).isEmpty();
+		login(second, "ROLE_PATIENT");
+		assertThatThrownBy(() -> service.add(0, input)).hasMessage("INVALID_PRODUCT");
+		assertThat(repo.list(Kind.MEDICATION).entries()).isEmpty();
+		login(first, "ROLE_PATIENT");
+		assertThat(repo.list(Kind.MEDICATION)).isEqualTo(saved);
+		input.remove("medicationId");
+		input.put("doseCount", 2);
+		service.update(1, id, 1, input);
+		var item = (Medication) repo.list(Kind.MEDICATION).entries().getFirst().item();
+		assertThat(item.productName()).isEqualTo("Synthetic-" + token);
+		assertThat(item.datasetVersionId()).isEqualTo(dataset);
+		assertThat(item.doseUnitCode()).isEqualTo("u" + token);
+		assertThat(item.dosage().doseCount()).isEqualTo(2);
+		repo.remove(Kind.MEDICATION, 2, id, 2);
+		assertThat(repo.list(Kind.MEDICATION).status()).isEqualTo(Status.NOT_RECORDED);
+	}
+
+	@Test
+	void realExcipientDictionaryGuardsSelectionAndKeepsRetiredEntriesReadable() {
+		var beans = new StaticListableBeanFactory();
+		beans.addBean("registration", (TcknRegistrationStatus) id -> id == first || id == second);
+		var service = new ProfileListService(new ProfileRepository(jdbc,
+				ProfileEncryptionServiceTest.encryption(new ProfileEncryptionServiceTest.TestKeys()),
+				beans.getBeanProvider(TcknRegistrationStatus.class), manager, catalogs));
+		String token = UUID.randomUUID().toString().substring(0, 8);
+		long dataset = insert("INSERT INTO dataset_version(version_label) VALUES (?)", "x" + token);
+		long source = insert("""
+				INSERT INTO source_document(document_type,title,url,document_version_date,access_date,last_review_date,file_sha256)
+				VALUES ('SMPC_KUB','Synthetic',?,'2026-01-01','2026-01-02','2026-01-03',?)
+				""", "https://example.invalid/" + token, "0".repeat(64));
+		// Synthetic names only. Accent variants stay distinct until a reviewer merges them.
+		long kept = insert("INSERT INTO excipient(standard_name,name_tr,dataset_version_id) VALUES (?,?,?)",
+				"synthetic-sukroz-" + token, "Sentetik sukroz " + token, dataset);
+		long accent = insert("INSERT INTO excipient(standard_name,name_tr,dataset_version_id) VALUES (?,?,?)",
+				"synthetic-sükroz-" + token, "Sentetik sükroz " + token, dataset);
+		jdbc.update("INSERT INTO excipient_source(excipient_id,source_id,source_text) VALUES (?,?,?)", kept, source, "Synthetic 6.1 text");
+		var options = catalogs.excipients().stream().map(ExcipientCatalog.Option::excipientId).toList();
+		assertThat(options).contains(kept, accent);
+
+		var added = service.add(Kind.EXCIPIENT, 0, Map.of("type", "EXCIPIENT", "excipientId", kept));
+		jdbc.update("UPDATE excipient SET retired=TRUE WHERE excipient_id=?", kept);
+		assertThat(catalogs.excipients().stream().map(ExcipientCatalog.Option::excipientId)).doesNotContain(kept);
+		assertThat(service.list(Kind.EXCIPIENT)).isEqualTo(added);
+		assertThatThrownBy(() -> service.add(Kind.EXCIPIENT, 1, Map.of("type", "EXCIPIENT", "excipientId", kept)))
+				.hasMessage("INVALID_REFERENCE");
+		assertThatThrownBy(() -> service.add(Kind.EXCIPIENT, 1, Map.of("type", "EXCIPIENT", "excipientId", Long.MAX_VALUE)))
+				.hasMessage("INVALID_REFERENCE");
+		assertThat(service.list(Kind.EXCIPIENT).version()).isEqualTo(1);
+		login(second, "ROLE_PATIENT");
+		assertThat(service.list(Kind.EXCIPIENT).entries()).isEmpty();
+		assertThatThrownBy(() -> jdbc.update("INSERT INTO excipient(standard_name,name_tr,dataset_version_id) VALUES (?,?,?)",
+				"synthetic-sukroz-" + token, "Duplicate", dataset)).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+		assertThatThrownBy(() -> jdbc.update("INSERT INTO excipient_source(excipient_id,source_id,source_text) VALUES (?,?,?)",
+				kept, Long.MAX_VALUE, "x")).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+	}
+
+	private long insert(String sql, Object... parameters) {
+		jdbc.update(sql, parameters);
+		// The transactional test keeps both statements on the same MySQL connection.
+		return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+	}
+
+	@Test
+	void mutationOrderMatchesReloadAndRejectsTamperedIdentity() {
+		repo.add(0, new ActiveAllergy(1));
+		var both = repo.add(1, new ActiveAllergy(2));
+		assertThat(repo.list(Kind.ACTIVE)).isEqualTo(both);
+		var firstEntry = both.entries().getFirst();
+		var edited = repo.replace(2, firstEntry.id(), 1, new ActiveAllergy(3));
+		assertThat(repo.list(Kind.ACTIVE)).isEqualTo(edited);
+		jdbc.update("UPDATE patient_profile_entry SET entry_id='invalid' WHERE account_id=? AND entry_id=?",
+				first, firstEntry.id().toString());
+		assertThatThrownBy(() -> repo.list(Kind.ACTIVE)).hasMessage("CORRUPT").hasNoCause();
+	}
+
+	@Test
+	void aMissingRowCannotSilentlyTruncateTheAuthenticatedList() {
+		repo.add(0, new Condition(10));
+		var list = repo.add(1, new Condition(11));
+		jdbc.update("DELETE FROM patient_profile_entry WHERE account_id=? AND list_kind=? AND entry_id=?",
+				first, "CONDITION", list.entries().getFirst().id().toString());
+		assertThatThrownBy(() -> repo.list(Kind.CONDITION)).hasMessage("CORRUPT");
+	}
+}

@@ -1,0 +1,1097 @@
+openapi: 3.1.0
+info:
+  title: PharmAssist Patient Health Profile API
+  version: 0.3.0
+  summary: SCRUM-133 patient health profile
+  description: |
+    No query parameters. Read each section version from the full profile or the individual resource.
+    On writes send the quoted section version in If-Match, including "0" for an untouched section.
+    On item updates and deletions also send the item's numeric version in X-Entry-Version.
+    On 412 preserve unsaved edits and reload the current section. On 428 provide the missing header.
+    A successful list mutation returns the entire changed list with the new version.
+    Section versions are scoped to the signed-in account. Clear cached sections and pending
+    edits when the account changes. Never persist profile responses in a shared cache.
+    Discard late responses from the previous session, even if both accounts have the same
+    section version. Treat int64 identifiers as lossless integers throughout JSON processing.
+    The combined GET has no global version. Use the version of the section being changed.
+    Every GET also supports implicit HEAD (same status and headers, no response body).
+    After access checks, any nonempty GET or HEAD body (even whitespace or malformed JSON)
+    or any If-None-Match (including weak tags and *) returns 400 INVALID_REQUEST.
+    A zero-byte body is allowed. The earlier 8192-byte limit applies to HEAD (413), not GET.
+    Do not send cache validators or expect 304. All successful responses use Cache-Control: no-store.
+    JavaScript clients must parse and serialize int64 IDs losslessly, e.g. 9007199254740993.
+    Converting a rounded Number to BigInt cannot restore lost digits. Send JSON integers.
+    PATCH is unsupported (405 after access and CSRF checks). Use the documented PUT operations.
+    Section ETags are for write concurrency only. They cannot validate a cached response
+    across accounts or detect a change in calculated age.
+    A 500 PROFILE_INTERNAL_ERROR can indicate a failed integrity check. Do not replace the
+    affected section with an empty list or automatically retry a write.
+    POST selects an existing catalog ID. Medication PUT changes only the dosage and frequency.
+    When editing, compare the saved doseUnitCode with the unit catalog. If the same ID now
+    denotes a different code, PUT returns 400 INVALID_CATALOG_REFERENCE for doseUnitId.
+    Keep the saved snapshot visible and request an explicit valid unit selection.
+    K9 currently allows one entry per medicationId. Product and unit names are stored snapshots.
+    The unit catalog excludes TIME. Technical limits do not constitute clinical recommendations.
+    Final deletion returns NOT_RECORDED. Only an explicit declaration sets NONE_REPORTED.
+    ACTIVE and EXCIPIENT are separate lists. No data source is inferred for missing catalogs.
+    An unavailable policy, catalog or encryption provider makes the affected operation unavailable.
+    Transports, the session cookie, `X-Auth-Token` and CSRF tokens work exactly as in
+    [authentication-api.yaml](authentication-api.yaml). All example values are synthetic.
+
+    **Access checks, in order.** Every profile request passes these checks before any profile logic runs:
+
+    1. `X-Auth-Transport` / `X-Auth-Token` well-formed, else `400 MIXED_AUTH_TRANSPORT`.
+    2. Any method other than `GET`: body at most **8192 bytes**, else `413 PAYLOAD_TOO_LARGE`. The bytes
+       actually sent are counted; a larger declared `Content-Length` is refused without reading. The
+       authentication endpoints keep their own 4096-byte limit.
+    3. Session valid, else `401 UNAUTHENTICATED` or `401 SESSION_EXPIRED`
+       (`503 AUTH_UNAVAILABLE` when session storage is down).
+    4. Web state-changing requests need `X-CSRF-TOKEN`, else `403 CSRF_INVALID`.
+    5. Role `PATIENT`, else `403 FORBIDDEN`. Personnel and administrators have no access.
+    6. A registered TCKN, else `403 TCKN_REQUIRED`. Read `tcknRegistered` on login or
+       `GET /api/v1/auth/me`. Use `PUT /api/v1/profile/tckn` from the authentication contract
+       to register (4096-byte limit). The server checks registration independently of the client.
+       A failed status lookup denies access with `503 AUTH_UNAVAILABLE` or `500 INTERNAL_ERROR`.
+
+    **Account.** The account is always the one of the session. No profile request carries an account id
+    in its path, query or body.
+
+    Except for HEAD, every documented error response carries `Cache-Control: no-store` and the `Error` body. HEAD retains no-store.
+servers:
+  - url: /api/v1
+    description: Same origin as the backend.
+security:
+  - nativeToken: []
+  - webSession: []
+paths:
+  /profile:
+    get:
+      operationId: readProfile
+      responses:
+        '200': {$ref: '#/components/responses/HealthProfile'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/demographics:
+    get:
+      operationId: readDemographics
+      responses:
+        '200': {$ref: '#/components/responses/Demographics'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+    put:
+      operationId: updateDemographics
+      parameters:
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DemographicsInput'}
+      responses:
+        '200': {$ref: '#/components/responses/Demographics'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/catalog/dose-units:
+    get:
+      operationId: listDoseUnits
+      responses:
+        '200': {$ref: '#/components/responses/DoseUnits'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/catalog/active-ingredients:
+    get:
+      operationId: listActiveIngredients
+      description: Selectable active ingredients for ACTIVE allergies, ordered by Turkish name.
+      responses:
+        '200': {$ref: '#/components/responses/ActiveIngredients'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/catalog/excipients:
+    get:
+      operationId: listExcipients
+      description: >-
+        Selectable entries of the approved excipient dictionary, ordered by Turkish name. Optional q filters by
+        case-insensitive (Turkish) substring. 503 while no dictionary source is configured.
+      parameters:
+        - {name: q, in: query, required: false, schema: {type: string, minLength: 2, maxLength: 100}}
+      responses:
+        '200': {$ref: '#/components/responses/Excipients'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/CatalogUnavailable'}
+  /profile/catalog/conditions:
+    get:
+      operationId: searchConditions
+      description: >-
+        WHO ICD-11 MMS categories for free text, in Turkish, as published by WHO (CC BY-ND 3.0 IGO).
+        Only categories whose WHO hierarchy leads to chapters 01-20 (diseases and disorders) are returned.
+        The query is sent to the WHO ICD-API without account identifiers. Selection is revalidated on write.
+        503 while the ICD-API is not configured or unreachable.
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 100}}
+      responses:
+        '200': {$ref: '#/components/responses/ConditionOptions'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/CatalogUnavailable'}
+  /profile/conditions:
+    get:
+      operationId: readConditionList
+      responses:
+        '200': {$ref: '#/components/responses/ConditionList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+    post:
+      operationId: addCondition
+      parameters:
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConditionInput'}
+      responses:
+        '201': {$ref: '#/components/responses/ConditionList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/CatalogUnavailable'}
+  /profile/conditions/{entryId}:
+    put:
+      operationId: replaceCondition
+      parameters:
+        - {$ref: '#/components/parameters/EntryId'}
+        - {$ref: '#/components/parameters/EntryVersion'}
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConditionInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ConditionList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/CatalogUnavailable'}
+    delete:
+      operationId: removeCondition
+      parameters:
+        - {$ref: '#/components/parameters/EntryId'}
+        - {$ref: '#/components/parameters/EntryVersion'}
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      responses:
+        '200': {$ref: '#/components/responses/ConditionList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/conditions/status:
+    put:
+      operationId: declareConditionStatus
+      parameters:
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StatusInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ConditionList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/allergies/active:
+    get:
+      operationId: readActiveList
+      responses:
+        '200': {$ref: '#/components/responses/ActiveList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+    post:
+      operationId: addActive
+      parameters:
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ActiveInput'}
+      responses:
+        '201': {$ref: '#/components/responses/ActiveList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/allergies/active/{entryId}:
+    put:
+      operationId: replaceActive
+      parameters:
+        - {$ref: '#/components/parameters/EntryId'}
+        - {$ref: '#/components/parameters/EntryVersion'}
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ActiveInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ActiveList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+    delete:
+      operationId: removeActive
+      parameters:
+        - {$ref: '#/components/parameters/EntryId'}
+        - {$ref: '#/components/parameters/EntryVersion'}
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      responses:
+        '200': {$ref: '#/components/responses/ActiveList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/allergies/active/status:
+    put:
+      operationId: declareActiveStatus
+      parameters:
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StatusInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ActiveList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/allergies/excipient:
+    get:
+      operationId: readExcipientList
+      responses:
+        '200': {$ref: '#/components/responses/ExcipientList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+    post:
+      operationId: addExcipient
+      parameters:
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExcipientInput'}
+      responses:
+        '201': {$ref: '#/components/responses/ExcipientList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/CatalogUnavailable'}
+  /profile/allergies/excipient/{entryId}:
+    put:
+      operationId: replaceExcipient
+      parameters:
+        - {$ref: '#/components/parameters/EntryId'}
+        - {$ref: '#/components/parameters/EntryVersion'}
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExcipientInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ExcipientList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/CatalogUnavailable'}
+    delete:
+      operationId: removeExcipient
+      parameters:
+        - {$ref: '#/components/parameters/EntryId'}
+        - {$ref: '#/components/parameters/EntryVersion'}
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      responses:
+        '200': {$ref: '#/components/responses/ExcipientList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/allergies/excipient/status:
+    put:
+      operationId: declareExcipientStatus
+      parameters:
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StatusInput'}
+      responses:
+        '200': {$ref: '#/components/responses/ExcipientList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/medications:
+    get:
+      operationId: readMedicationList
+      responses:
+        '200': {$ref: '#/components/responses/MedicationList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+    post:
+      operationId: addMedication
+      parameters:
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MedicationInput'}
+      responses:
+        '201': {$ref: '#/components/responses/MedicationList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/medications/{entryId}:
+    put:
+      operationId: replaceMedication
+      parameters:
+        - {$ref: '#/components/parameters/EntryId'}
+        - {$ref: '#/components/parameters/EntryVersion'}
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DosageInput'}
+      responses:
+        '200': {$ref: '#/components/responses/MedicationList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+    delete:
+      operationId: removeMedication
+      parameters:
+        - {$ref: '#/components/parameters/EntryId'}
+        - {$ref: '#/components/parameters/EntryVersion'}
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      responses:
+        '200': {$ref: '#/components/responses/MedicationList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/medications/status:
+    put:
+      operationId: declareMedicationStatus
+      parameters:
+        - {$ref: '#/components/parameters/IfMatch'}
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StatusInput'}
+      responses:
+        '200': {$ref: '#/components/responses/MedicationList'}
+        '400': {$ref: '#/components/responses/ProfileError'}
+        '401': {$ref: '#/components/responses/ProfileError'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '409': {$ref: '#/components/responses/ProfileError'}
+        '412': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/ProfileError'}
+        '428': {$ref: '#/components/responses/ProfileError'}
+        '500': {$ref: '#/components/responses/ProfileError'}
+        '503': {$ref: '#/components/responses/ProfileError'}
+components:
+  parameters:
+    EntryId:
+      name: entryId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      schema: {type: string, pattern: '^"(0|[1-9][0-9]{0,18})"$'}
+      example: '"0"'
+    EntryVersion:
+      name: X-Entry-Version
+      in: header
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    Csrf:
+      name: X-CSRF-TOKEN
+      in: header
+      description: Required for web session writes.
+      schema: {type: string}
+  securitySchemes:
+    nativeToken:
+      type: apiKey
+      in: header
+      name: X-Auth-Token
+      description: Native transport; see authentication-api.yaml.
+    webSession:
+      type: apiKey
+      in: cookie
+      name: __Host-pharmassist_session
+      description: Web transport; state-changing requests also need `X-CSRF-TOKEN`.
+  headers:
+    Version:
+      description: Quoted section version for If-Match on writes within the same account.
+      schema: {type: string}
+    CacheControl:
+      description: Always contains `no-store`.
+      schema:
+        type: string
+  schemas:
+    DemographicsInput:
+      type: object
+      additionalProperties: false
+      required: [birthDate, sex, pregnant, breastfeeding]
+      properties:
+        birthDate: {type: [string, 'null'], format: date}
+        sex:
+          type: [string, 'null']
+          enum: [FEMALE, MALE, null]
+          description: null means not stated. Codes are matched exactly; labels are localized by the client.
+        pregnant: {type: [boolean, 'null']}
+        breastfeeding: {type: [boolean, 'null']}
+      examples: [{birthDate: "1995-05-12", sex: null, pregnant: false, breastfeeding: null}]
+    Demographics:
+      type: object
+      additionalProperties: false
+      required: [version, birthDate, sex, pregnant, breastfeeding, age]
+      properties:
+        version: {type: integer, format: int64, minimum: 0}
+        birthDate: {type: [string, 'null'], format: date}
+        sex: {type: [string, 'null'], enum: [FEMALE, MALE, null]}
+        pregnant: {type: [boolean, 'null']}
+        breastfeeding: {type: [boolean, 'null']}
+        age: {type: [integer, 'null'], minimum: 0}
+    StatusInput:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [NOT_RECORDED, NONE_REPORTED]}
+    Unit:
+      type: object
+      additionalProperties: false
+      required: [doseUnitId, code]
+      properties:
+        doseUnitId: {type: integer, format: int64, minimum: 1}
+        code: {type: string}
+    DoseUnits:
+      type: array
+      items: {$ref: '#/components/schemas/Unit'}
+    ActiveIngredient:
+      type: object
+      additionalProperties: false
+      required: [activeIngredientId, name]
+      properties:
+        activeIngredientId: {type: integer, format: int64, minimum: 1}
+        name: {type: string}
+    ActiveIngredients:
+      type: array
+      items: {$ref: '#/components/schemas/ActiveIngredient'}
+    Excipient:
+      type: object
+      additionalProperties: false
+      required: [excipientId, name]
+      properties:
+        excipientId: {type: integer, format: int64, minimum: 1}
+        name: {type: string}
+    Excipients:
+      type: array
+      items: {$ref: '#/components/schemas/Excipient'}
+    ConditionOption:
+      type: object
+      additionalProperties: false
+      required: [conditionId, code, title, uri]
+      properties:
+        conditionId: {type: integer, format: int64, minimum: 1}
+        code: {type: string}
+        title: {type: string}
+        uri: {type: string, format: uri}
+    ConditionOptions:
+      type: object
+      additionalProperties: false
+      required: [release, language, attribution, items]
+      properties:
+        release: {type: string}
+        language: {type: string}
+        attribution: {type: string}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/ConditionOption'}
+    DosageInput:
+      type: object
+      additionalProperties: false
+      required: [doseValue, doseUnitId, frequencyType, doseCount, intervalValue, intervalUnit]
+      properties:
+        doseValue: {type: number, minimum: 0.001, maximum: 9999999.999, multipleOf: 0.001}
+        doseUnitId: {type: integer, format: int64, minimum: 1}
+        frequencyType: {type: string, enum: [REGULAR, AS_NEEDED]}
+        doseCount: {type: [integer, 'null'], minimum: 1, maximum: 2147483647}
+        intervalValue: {type: [integer, 'null'], minimum: 1, maximum: 2147483647}
+        intervalUnit: {enum: [HOUR, DAY, WEEK, MONTH, null]}
+      oneOf:
+        - properties:
+            doseCount: {type: integer}
+            intervalValue: {type: integer}
+            intervalUnit: {type: string}
+        - properties:
+            frequencyType: {const: AS_NEEDED}
+            doseCount: {type: 'null'}
+            intervalValue: {type: 'null'}
+            intervalUnit: {type: 'null'}
+    MedicationInput:
+      type: object
+      additionalProperties: false
+      required: [medicationId, doseValue, doseUnitId, frequencyType, doseCount, intervalValue, intervalUnit]
+      properties:
+        medicationId: {type: integer, format: int64, minimum: 1}
+        doseValue: {type: number, minimum: 0.001, maximum: 9999999.999, multipleOf: 0.001}
+        doseUnitId: {type: integer, format: int64, minimum: 1}
+        frequencyType: {type: string, enum: [REGULAR, AS_NEEDED]}
+        doseCount: {type: [integer, 'null'], minimum: 1, maximum: 2147483647}
+        intervalValue: {type: [integer, 'null'], minimum: 1, maximum: 2147483647}
+        intervalUnit: {enum: [HOUR, DAY, WEEK, MONTH, null]}
+      oneOf:
+        - properties:
+            doseCount: {type: integer}
+            intervalValue: {type: integer}
+            intervalUnit: {type: string}
+        - properties:
+            frequencyType: {const: AS_NEEDED}
+            doseCount: {type: 'null'}
+            intervalValue: {type: 'null'}
+            intervalUnit: {type: 'null'}
+      examples: [{medicationId: 42, doseValue: 1, doseUnitId: 7, frequencyType: REGULAR, doseCount: 1, intervalValue: 1, intervalUnit: DAY}]
+    MedicationRow:
+      type: object
+      additionalProperties: false
+      required: [entryId, version, medicationId, datasetVersionId, productName, doseUnitCode, doseValue, doseUnitId, frequencyType, doseCount, intervalValue, intervalUnit]
+      properties:
+        entryId: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+        medicationId: {type: integer, format: int64, minimum: 1}
+        datasetVersionId: {type: integer, format: int64, minimum: 1}
+        productName: {type: [string, 'null']}
+        doseUnitCode: {type: [string, 'null']}
+        doseValue: {type: number, minimum: 0.001, maximum: 9999999.999, multipleOf: 0.001}
+        doseUnitId: {type: integer, format: int64, minimum: 1}
+        frequencyType: {type: string, enum: [REGULAR, AS_NEEDED]}
+        doseCount: {type: [integer, 'null'], minimum: 1, maximum: 2147483647}
+        intervalValue: {type: [integer, 'null'], minimum: 1, maximum: 2147483647}
+        intervalUnit: {enum: [HOUR, DAY, WEEK, MONTH, null]}
+      oneOf:
+        - properties:
+            doseCount: {type: integer}
+            intervalValue: {type: integer}
+            intervalUnit: {type: string}
+        - properties:
+            frequencyType: {const: AS_NEEDED}
+            doseCount: {type: 'null'}
+            intervalValue: {type: 'null'}
+            intervalUnit: {type: 'null'}
+    ConditionInput:
+      type: object
+      additionalProperties: false
+      required: [conditionId]
+      properties:
+        conditionId: {type: integer, format: int64, minimum: 1}
+    ConditionRow:
+      type: object
+      additionalProperties: false
+      required: [entryId, version, conditionId, catalogRelease, code, title, uri]
+      properties:
+        entryId: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+        conditionId: {type: integer, format: int64, minimum: 1}
+        catalogRelease: {type: [string, 'null']}
+        code: {type: [string, 'null']}
+        title:
+          type: [string, 'null']
+          description: WHO's published Turkish title at selection time. null for selections saved before titles were stored.
+        uri: {type: [string, 'null'], format: uri}
+    ActiveSelection:
+      type: object
+      additionalProperties: false
+      required: [type, activeIngredientId]
+      properties:
+        type: {const: ACTIVE}
+        activeIngredientId: {type: integer, format: int64, minimum: 1}
+    LegacyActive:
+      type: object
+      additionalProperties: false
+      required: [ingredientId]
+      properties:
+        ingredientId: {type: integer, format: int64, minimum: 1}
+    ActiveInput:
+      oneOf:
+        - {$ref: '#/components/schemas/ActiveSelection'}
+        - {$ref: '#/components/schemas/LegacyActive'}
+    ActiveRow:
+      type: object
+      additionalProperties: false
+      required: [entryId, version, type, activeIngredientId]
+      properties:
+        entryId: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+        type: {const: ACTIVE}
+        activeIngredientId: {type: integer, format: int64, minimum: 1}
+    ExcipientInput:
+      type: object
+      additionalProperties: false
+      required: [type, excipientId]
+      properties:
+        type: {const: EXCIPIENT}
+        excipientId: {type: integer, format: int64, minimum: 1}
+    ExcipientRow:
+      type: object
+      additionalProperties: false
+      required: [entryId, version, type, excipientId]
+      properties:
+        entryId: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+        type: {const: EXCIPIENT}
+        excipientId: {type: integer, format: int64, minimum: 1}
+    Allergies:
+      type: object
+      additionalProperties: false
+      required: [active, excipient]
+      properties:
+        active: {$ref: '#/components/schemas/ActiveList'}
+        excipient: {$ref: '#/components/schemas/ExcipientList'}
+    HealthProfile:
+      type: object
+      additionalProperties: false
+      required: [demographics, conditions, allergies, medications]
+      properties:
+        demographics: {$ref: '#/components/schemas/Demographics'}
+        conditions: {$ref: '#/components/schemas/ConditionList'}
+        allergies: {$ref: '#/components/schemas/Allergies'}
+        medications: {$ref: '#/components/schemas/MedicationList'}
+    ConditionList:
+      type: object
+      additionalProperties: false
+      required: [version, status, items]
+      properties:
+        version: {type: integer, format: int64, minimum: 0}
+        status: {type: string, enum: [NOT_RECORDED, NONE_REPORTED, PRESENT]}
+        items: {type: array, items: {$ref: '#/components/schemas/ConditionRow'}}
+      if:
+        properties: {status: {const: PRESENT}}
+      then:
+        properties: {items: {minItems: 1}}
+      else:
+        properties: {items: {maxItems: 0}}
+    ActiveList:
+      type: object
+      additionalProperties: false
+      required: [version, status, items]
+      properties:
+        version: {type: integer, format: int64, minimum: 0}
+        status: {type: string, enum: [NOT_RECORDED, NONE_REPORTED, PRESENT]}
+        items: {type: array, items: {$ref: '#/components/schemas/ActiveRow'}}
+      if:
+        properties: {status: {const: PRESENT}}
+      then:
+        properties: {items: {minItems: 1}}
+      else:
+        properties: {items: {maxItems: 0}}
+    ExcipientList:
+      type: object
+      additionalProperties: false
+      required: [version, status, items]
+      properties:
+        version: {type: integer, format: int64, minimum: 0}
+        status: {type: string, enum: [NOT_RECORDED, NONE_REPORTED, PRESENT]}
+        items: {type: array, items: {$ref: '#/components/schemas/ExcipientRow'}}
+      if:
+        properties: {status: {const: PRESENT}}
+      then:
+        properties: {items: {minItems: 1}}
+      else:
+        properties: {items: {maxItems: 0}}
+    MedicationList:
+      type: object
+      additionalProperties: false
+      required: [version, status, items]
+      properties:
+        version: {type: integer, format: int64, minimum: 0}
+        status: {type: string, enum: [NOT_RECORDED, NONE_REPORTED, PRESENT]}
+        items: {type: array, items: {$ref: '#/components/schemas/MedicationRow'}}
+      if:
+        properties: {status: {const: PRESENT}}
+      then:
+        properties: {items: {minItems: 1}}
+      else:
+        properties: {items: {maxItems: 0}}
+    ErrorCode:
+      type: string
+      enum:
+        - INVALID_REQUEST
+        - INVALID_CATALOG_REFERENCE
+        - DUPLICATE_PROFILE_ENTRY
+        - LIST_STATUS_CONFLICT
+        - PROFILE_VERSION_CONFLICT
+        - UNSUPPORTED_MEDIA_TYPE
+        - PROFILE_VERSION_REQUIRED
+        - PROFILE_INTERNAL_ERROR
+        - PROFILE_UNAVAILABLE
+        - VALUE_NOT_ALLOWED
+        - BIRTH_DATE_INVALID
+        - DOSE_PRECISION_EXCEEDED
+        - DOSE_OUT_OF_RANGE
+        - FREQUENCY_INVALID
+        - MIXED_AUTH_TRANSPORT
+        - UNAUTHENTICATED
+        - SESSION_EXPIRED
+        - FORBIDDEN
+        - CSRF_INVALID
+        - TCKN_REQUIRED
+        - PAYLOAD_TOO_LARGE
+        - AUTH_UNAVAILABLE
+        - INTERNAL_ERROR
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, field]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: Fixed Turkish message; never contains submitted health data.
+        field:
+          type: [string, 'null']
+          description: The offending request field for input validation errors; otherwise `null`.
+  responses:
+    ProfileError:
+      description: Request rejected or profile unavailable. The code identifies the reason.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    HealthProfile:
+      description: Successful HealthProfile response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/HealthProfile'}
+          example:
+            demographics: {version: 0, birthDate: null, age: null, sex: null, pregnant: null, breastfeeding: null}
+            conditions: {version: 0, status: NOT_RECORDED, items: []}
+            allergies:
+              active: {version: 0, status: NOT_RECORDED, items: []}
+              excipient: {version: 0, status: NOT_RECORDED, items: []}
+            medications: {version: 0, status: NOT_RECORDED, items: []}
+    DoseUnits:
+      description: Successful DoseUnits response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/DoseUnits'}
+    ActiveIngredients:
+      description: Successful ActiveIngredients response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ActiveIngredients'}
+    Excipients:
+      description: Successful Excipients response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Excipients'}
+    ConditionOptions:
+      description: Successful ConditionOptions response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ConditionOptions'}
+    Demographics:
+      description: Successful Demographics response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+        ETag: {$ref: '#/components/headers/Version'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Demographics'}
+    ConditionList:
+      description: Successful ConditionList response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+        ETag: {$ref: '#/components/headers/Version'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ConditionList'}
+    ActiveList:
+      description: Successful ActiveList response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+        ETag: {$ref: '#/components/headers/Version'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ActiveList'}
+    ExcipientList:
+      description: Successful ExcipientList response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+        ETag: {$ref: '#/components/headers/Version'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ExcipientList'}
+    MedicationList:
+      description: Successful MedicationList response
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+        ETag: {$ref: '#/components/headers/Version'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/MedicationList'}
+    Unauthenticated:
+      description: |
+        `UNAUTHENTICATED` (no valid session, or a session whose account cannot be identified) or
+        `SESSION_EXPIRED`.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNAUTHENTICATED
+            message: Bu işlem için giriş yapmanız gerekiyor.
+            field: null
+    Forbidden:
+      description: '`FORBIDDEN`: the account is not a patient.'
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: FORBIDDEN
+            message: Bu işlem için yetkiniz yok.
+            field: null
+    CsrfInvalid:
+      description: '`CSRF_INVALID`: web state-changing request without a valid `X-CSRF-TOKEN`.'
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CSRF_INVALID
+            message: Güvenlik doğrulaması başarısız oldu. Sayfayı yenileyip tekrar deneyin.
+            field: null
+    TcknRequired:
+      description: |
+        `TCKN_REQUIRED`: registration has not been confirmed. No health record is returned or changed.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: TCKN_REQUIRED
+            message: Profil erişimi için T.C. kimlik numarası kaydı gereklidir.
+            field: null
+    CatalogUnavailable:
+      description: |
+        `PROFILE_UNAVAILABLE`: the catalog needed for this request cannot be used. For conditions this means
+        the WHO ICD-API credentials (`PHARMASSIST_ICD_CLIENT_ID`, `PHARMASSIST_ICD_CLIENT_SECRET`) are not
+        configured, or the ICD-API is unreachable or rejects them. For excipients it means the dictionary
+        cannot be read. Never an empty list, and no submitted text is echoed. Saved entries stay readable.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PROFILE_UNAVAILABLE
+            message: Sağlık profili hizmeti şu anda kullanılamıyor.
+            field: null
+    PayloadTooLarge:
+      description: |
+        `PAYLOAD_TOO_LARGE`: a non-`GET` request body is larger than 8192 bytes. Checked before the session,
+        CSRF and role checks.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PAYLOAD_TOO_LARGE
+            message: İstek gövdesi çok büyük.
+            field: null

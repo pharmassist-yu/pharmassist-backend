@@ -40,7 +40,9 @@ class SchemaCompatibilityTest {
 			"route_of_administration", "unit", "active_ingredient", "dataset_version", "source_document",
 			"medication_product", "medication_source", "medication_route", "medication_active_ingredient",
 			"sample_medication_import", "medication_section_coverage", "validation_record",
-			"user_account", "spring_session", "spring_session_attributes", "auth_session_activity", "auth_rate_limit", "patient_tckn", "tckn_rate_limit");
+			"user_account", "spring_session", "spring_session_attributes", "auth_session_activity", "auth_rate_limit",
+			"patient_tckn", "tckn_rate_limit", "patient_health_profile", "patient_profile_list_state", "patient_profile_entry",
+			"excipient", "excipient_source");
 
 	@Autowired
 	private DataSource dataSource;
@@ -94,13 +96,37 @@ class SchemaCompatibilityTest {
 			assertThat(migration.getVersion().getVersion()).isEqualTo("2");
 			assertThat(migration.getChecksum()).isNotNull();
 		});
-		for (String version : List.of("2.1", "3", "4", "5", "6")) {
+		for (String version : List.of("2.1", "3", "4", "5", "6", "7", "8")) {
 			assertThat(flyway.info().applied()).anySatisfy(migration -> {
 				assertThat(migration.getVersion().getVersion()).isEqualTo(version);
 				assertThat(migration.getChecksum()).isNotNull();
 			});
 		}
 		assertThat(jdbc.queryForList(historyQuery)).isEqualTo(before);
+	}
+
+	@Test
+	void encryptedProfileRetainsAccountOwnershipAndAppliedMigrationOrder() {
+		var versions = jdbc.queryForList("""
+				SELECT version FROM flyway_schema_history WHERE success=1 AND version IN ('1','2','2.1','3','4','5','6','7','8')
+				ORDER BY installed_rank
+				""", String.class);
+		assertThat(versions).containsExactly("1", "2", "2.1", "3", "4", "5", "6", "7", "8");
+		assertThat(jdbc.queryForList("""
+				SELECT CONCAT(table_name, '.', column_name, '->', referenced_table_name, '.', referenced_column_name)
+				FROM information_schema.key_column_usage
+				WHERE table_schema=DATABASE() AND referenced_table_schema=DATABASE()
+				AND table_name IN ('patient_health_profile','patient_profile_list_state','patient_profile_entry')
+				""", String.class)).containsExactlyInAnyOrder(
+						"patient_health_profile.account_id->user_account.account_id",
+						"patient_profile_list_state.account_id->user_account.account_id",
+						"patient_profile_entry.account_id->patient_profile_list_state.account_id",
+						"patient_profile_entry.list_kind->patient_profile_list_state.list_kind");
+		assertThat(jdbc.queryForObject("""
+				SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+				AND table_name IN ('patient_health_profile','patient_profile_list_state','patient_profile_entry')
+				AND column_name='sealed_payload' AND data_type='mediumblob' AND is_nullable='NO'
+				""", Integer.class)).isEqualTo(3);
 	}
 
 	@Test
@@ -147,7 +173,11 @@ class SchemaCompatibilityTest {
 				Map.entry("spring_session", List.of("primary_id")),
 				Map.entry("spring_session_attributes", List.of("session_primary_id", "attribute_name")),
 				Map.entry("auth_session_activity", List.of("session_primary_id")),
-				Map.entry("auth_rate_limit", List.of("limit_scope", "subject_hash")), Map.entry("patient_tckn", List.of("account_id")), Map.entry("tckn_rate_limit", List.of("account_id")));
+				Map.entry("patient_health_profile", List.of("account_id")),
+				Map.entry("patient_profile_list_state", List.of("account_id", "list_kind")),
+				Map.entry("patient_profile_entry", List.of("account_id", "list_kind", "entry_id")),
+				Map.entry("auth_rate_limit", List.of("limit_scope", "subject_hash")), Map.entry("patient_tckn", List.of("account_id")), Map.entry("tckn_rate_limit", List.of("account_id")),
+				Map.entry("excipient", List.of("excipient_id")), Map.entry("excipient_source", List.of("excipient_id", "source_id", "source_text")));
 		expected.forEach((table, columns) -> assertThat(jdbc.queryForList("""
 				SELECT column_name FROM information_schema.key_column_usage
 				WHERE constraint_schema = DATABASE() AND table_name = ? AND constraint_name = 'PRIMARY'
@@ -162,6 +192,7 @@ class SchemaCompatibilityTest {
 				WHERE constraint_schema = DATABASE() AND constraint_type = 'FOREIGN KEY'
 				""", String.class)).contains(
 				"fk_active_ingredient_moiety", "fk_source_document_superseded_by", "fk_medication_product_form",
+				"fk_excipient_parent", "fk_excipient_dataset_version", "fk_excipient_source_excipient", "fk_excipient_source_document",
 				"fk_medication_product_primary_source", "fk_medication_product_dataset_version",
 				"fk_medication_source_product", "fk_medication_source_document", "fk_medication_route_route",
 				"fk_medication_route_product_source", "fk_medication_ingredient_ingredient",
@@ -170,7 +201,8 @@ class SchemaCompatibilityTest {
 				"fk_medication_ingredient_dataset_version", "fk_medication_section_coverage_product_source",
 				"fk_validation_record_product_version", "fk_validation_record_dataset_version",
 				"fk_spring_session_attributes_session", "fk_auth_session_activity_session",
-				"fk_auth_session_activity_account", "fk_patient_tckn_account", "fk_tckn_rate_limit_account");
+				"fk_auth_session_activity_account", "fk_patient_tckn_account", "fk_tckn_rate_limit_account",
+				"fk_health_profile_owner", "fk_profile_list_owner", "fk_profile_entry_list");
 	}
 
 	@ParameterizedTest
@@ -243,7 +275,9 @@ class SchemaCompatibilityTest {
 				"ck_medication_ingredient_denominator", "ck_medication_section_coverage_source_section",
 				"ck_validation_record_reviewer", "ck_validation_record_checked_fields",
 				"ck_user_account_email", "ck_user_account_full_name", "ck_user_account_password_hash",
-				"ck_user_account_deactivation", "ck_auth_rate_limit_attempt_count", "ck_patient_tckn_ciphertext_length", "ck_patient_tckn_key_version", "ck_tckn_rate_limit_attempt_count");
+				"ck_user_account_deactivation", "ck_auth_rate_limit_attempt_count", "ck_patient_tckn_ciphertext_length",
+				"ck_patient_tckn_key_version", "ck_tckn_rate_limit_attempt_count", "ck_health_profile_version",
+				"ck_profile_list_version", "ck_profile_list_kind", "ck_profile_entry_version");
 		assertSqlRejected(() -> jdbc.update("UPDATE unit SET factor_to_base = 0 WHERE unit_id = ?", fixture.unitId()),
 				3819, "ck_unit_factor_positive");
 		assertSqlRejected(() -> jdbc.update("UPDATE medication_product SET is_combination = 2 WHERE medication_id = ?", fixture.productId()),
@@ -257,6 +291,31 @@ class SchemaCompatibilityTest {
 				3819, "ck_medication_ingredient_strength_positive");
 		assertSqlRejected(() -> jdbc.update("UPDATE medication_active_ingredient SET per_value = 1 WHERE medication_id = ? AND ingredient_id = ?", fixture.productId(), fixture.firstIngredientId()),
 				3819, "ck_medication_ingredient_denominator");
+	}
+
+	@Test
+	void profileChecksAndCompositeForeignKeyRejectInvalidRows() {
+		long owner = insert("""
+				INSERT INTO user_account(email,full_name,password_hash,role)
+				VALUES (?, 'Synthetic User', '$argon2id$synthetic', 'PATIENT')
+				""", UUID.randomUUID() + "@example.invalid");
+		// Opaque bytes exercise SQL constraints only. No encryption claim is made by this test.
+		assertSqlRejected(() -> jdbc.update("""
+				INSERT INTO patient_health_profile(account_id,row_version,sealed_payload) VALUES (?,0,X'01')
+				""", owner), 3819, "ck_health_profile_version");
+		String list = "INSERT INTO patient_profile_list_state(account_id,list_kind,row_version,sealed_payload) VALUES (?,?,?,X'01')";
+		assertSqlRejected(() -> jdbc.update(list, owner, "ACTIVE", 0), 3819, "ck_profile_list_version");
+		assertSqlRejected(() -> jdbc.update(list, owner, "active", 1), 3819, "ck_profile_list_kind");
+		jdbc.update(list, owner, "ACTIVE", 1);
+		String entry = """
+				INSERT INTO patient_profile_entry(account_id,list_kind,entry_id,row_version,sealed_payload)
+				VALUES (?,?,?, ?,X'01')
+				""";
+		String id = UUID.randomUUID().toString();
+		assertSqlRejected(() -> jdbc.update(entry, owner, "ACTIVE", id, 0), 3819, "ck_profile_entry_version");
+		assertSqlRejected(() -> jdbc.update(entry, owner, "EXCIPIENT", id, 1), 1452, "fk_profile_entry_list");
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM patient_profile_entry WHERE account_id=?", Integer.class, owner))
+				.isZero();
 	}
 
 	@Test
@@ -437,6 +496,28 @@ class SchemaCompatibilityTest {
 				fixture.productId())).containsExactlyInAnyOrder(fixture.sourceId(), fixture.otherSourceId());
 		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM medication_route WHERE medication_id = ? AND source_id = ?", Integer.class,
 				fixture.productId(), fixture.sourceId())).isEqualTo(1);
+	}
+
+	@Test
+	void profileUsesExistingDoseUnitsAndReviewedProductSnapshots() {
+		var catalog = new com.pharmassist.backend.medication.ProfileMedicationCatalog(jdbc);
+		var f = fixture();
+		long timeUnit = insert("INSERT INTO unit (code, dimension, factor_to_base) VALUES (?, 'TIME', 1)", "t" + f.token());
+		assertThat(catalog.unit(timeUnit)).isEmpty();
+		assertThat(catalog.unit(f.unitId())).isPresent();
+		assertThat(catalog.units()).extracting(com.pharmassist.backend.medication.ProfileMedicationCatalog.Unit::doseUnitId)
+				.contains(f.unitId()).doesNotContain(timeUnit);
+		assertThat(catalog.product(f.productId())).isEmpty();
+		jdbc.update("UPDATE medication_product SET validation_status='VERIFIED', last_review_date='2026-01-03' WHERE medication_id=?",
+				f.productId());
+		assertThat(catalog.product(f.productId())).isEmpty();
+		jdbc.update("""
+				INSERT INTO validation_record (medication_id, reviewer, review_date, outcome, checked_fields, dataset_version_id)
+				VALUES (?, 'Synthetic', '2026-01-03', 'APPROVED', JSON_ARRAY('record'), ?)
+				""", f.productId(), f.datasetId());
+		assertThat(catalog.product(f.productId()).orElseThrow().datasetVersionId()).isEqualTo(f.datasetId());
+		jdbc.update("UPDATE medication_product SET validation_status='WITHDRAWN' WHERE medication_id=?", f.productId());
+		assertThat(catalog.product(f.productId())).isEmpty();
 	}
 
 	private Fixture fixture() {
