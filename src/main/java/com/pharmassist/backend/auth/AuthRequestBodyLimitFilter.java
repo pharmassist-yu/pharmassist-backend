@@ -18,12 +18,13 @@ import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.core.Ordered;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Caps the body of every authentication POST at {@link #MAX_BODY_BYTES} before any session, security check or
+ * Caps authentication POST and TCKN registration request bodies at {@link #MAX_BODY_BYTES} before any session, security check or
  * JSON parsing. A larger declared {@code Content-Length} is refused without reading; otherwise at most one byte
  * more than the limit is read, so chunked bodies are bounded too. Accepted bodies are passed on unchanged.
  *
@@ -37,7 +38,9 @@ class AuthRequestBodyLimitFilter extends OncePerRequestFilter implements Ordered
 	/** After the transport check, before Spring Session and Spring Security. */
 	static final int ORDER = AuthTransportFilter.ORDER + 5;
 
-	private static final RequestMatcher LIMITED = pathPattern(HttpMethod.POST, AuthEndpoints.BASE + "/**");
+	private static final RequestMatcher LIMITED = new OrRequestMatcher(
+			pathPattern(HttpMethod.POST, AuthEndpoints.BASE + "/**"),
+			pathPattern(HttpMethod.PUT, AuthEndpoints.TCKN));
 
 	@Override
 	protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)

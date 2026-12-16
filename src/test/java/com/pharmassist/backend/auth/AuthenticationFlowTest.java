@@ -3,6 +3,7 @@ package com.pharmassist.backend.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -41,7 +42,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import com.pharmassist.backend.testsupport.IsolatedDatabaseTest;
 
 /**
- * SCRUM-132 end to end against the disposable V5 schema: registration, web and native login, rotation,
+ * SCRUM-132 and SCRUM-130 end to end against the disposable V6 schema: registration, web and native login, rotation,
  * logout, the 30-minute idle deadline, activity renewal, inactive accounts and persistent rate limits.
  * Not transactional: Spring Session commits in its own transactions, so rows are removed after each test.
  */
@@ -84,7 +85,17 @@ class AuthenticationFlowTest {
 					JOIN user_account u ON u.account_id = a.account_id
 					WHERE u.email = ?
 					""", email);
-			jdbc.update("DELETE FROM user_account WHERE email = ?", email);
+			jdbc.update("""
+                    DELETE t FROM patient_tckn t
+                    JOIN user_account u ON u.account_id = t.account_id
+                    WHERE u.email = ?
+                    """, email);
+            jdbc.update("""
+                    DELETE r FROM tckn_rate_limit r
+                    JOIN user_account u ON u.account_id = r.account_id
+                    WHERE u.email = ?
+                    """, email);
+            jdbc.update("DELETE FROM user_account WHERE email = ?", email);
 		}
 		jdbc.update("DELETE FROM spring_session WHERE principal_name IS NULL");
 		jdbc.update("DELETE FROM auth_rate_limit");
@@ -676,6 +687,429 @@ class AuthenticationFlowTest {
 				.doesNotContain(token).doesNotContain(web.sessionId()).doesNotContain(web.cookie().getValue())
 				.doesNotContain("$argon2id$");
 	}
+
+
+    // ---- SCRUM-130 TCKN registration ----
+
+    // Artificial checksum fixtures, not verified government identities.
+    private static final String FIRST_TCKN = "10000000146";
+    private static final String SECOND_TCKN = "19000000088";
+
+    @Test
+    void webTcknRegistrationUpdatesPersistedStatus()
+            throws Exception {
+
+        String email = registered();
+
+        WebSession session = csrf(webLogin(email));
+
+        mvc.perform(get(AuthEndpoints.ME)
+                .cookie(session.cookie()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tcknRegistered")
+                        .value(false));
+
+        mvc.perform(get("/api/v1/profile")
+                .cookie(session.cookie()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code")
+                        .value("TCKN_REQUIRED"));
+
+        mvc.perform(webJson(
+                put(AuthEndpoints.TCKN),
+                session,
+                tcknBody(FIRST_TCKN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tcknRegistered")
+                        .value(true));
+
+        mvc.perform(get(AuthEndpoints.ME)
+                .cookie(session.cookie()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tcknRegistered")
+                        .value(true));
+
+        // The prerequisite passes, but the profile endpoint
+        // remains denied until SCRUM-133 adds authorization.
+
+        mvc.perform(get("/api/v1/profile")
+                .cookie(session.cookie()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code")
+                        .value("FORBIDDEN"));
+
+        assertThat(tcknRecords(email)).isEqualTo(1);
+        assertThat(tcknAttempts(email)).isEqualTo(1);
+    }
+
+    @Test
+    void nativeTcknRegistrationSurvivesLogoutAndLogin()
+            throws Exception {
+
+        String email = registered();
+
+        String token = mvc.perform(nativeJson(
+                post(AuthEndpoints.LOGIN),
+                loginBody(email, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tcknRegistered")
+                        .value(false))
+                .andReturn().getResponse()
+                .getHeader(AuthTransport.TOKEN_HEADER);
+
+        assertThat(token).isNotBlank();
+
+        mvc.perform(nativeTckn(token, FIRST_TCKN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tcknRegistered")
+                        .value(true))
+                .andExpect(header().doesNotExist(
+                        HttpHeaders.SET_COOKIE));
+
+        mvc.perform(post(AuthEndpoints.LOGOUT)
+                .header(AuthTransport.TOKEN_HEADER, token))
+                .andExpect(status().isNoContent());
+
+        mvc.perform(get(AuthEndpoints.ME)
+                .header(AuthTransport.TOKEN_HEADER, token))
+                .andExpect(status().isUnauthorized());
+
+        String freshToken = mvc.perform(nativeJson(
+                post(AuthEndpoints.LOGIN),
+                loginBody(email, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tcknRegistered")
+                        .value(true))
+                .andReturn().getResponse()
+                .getHeader(AuthTransport.TOKEN_HEADER);
+
+        assertThat(freshToken)
+                .isNotBlank()
+                .isNotEqualTo(token);
+
+        mvc.perform(get(AuthEndpoints.ME)
+                .header(AuthTransport.TOKEN_HEADER, freshToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tcknRegistered")
+                        .value(true));
+
+        assertThat(tcknRecords(email)).isEqualTo(1);
+    }
+
+    @Test
+    void missingOrInvalidWebCsrfDoesNotConsumeTcknAttempt()
+            throws Exception {
+
+        String email = registered();
+
+        WebSession session = csrf(webLogin(email));
+
+        mvc.perform(webJson(
+                put(AuthEndpoints.TCKN),
+                session.withoutToken(),
+                tcknBody(FIRST_TCKN)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code")
+                        .value("CSRF_INVALID"));
+
+        mvc.perform(put(AuthEndpoints.TCKN)
+                .cookie(session.cookie())
+                .header(session.headerName(), "invalid-csrf")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(tcknBody(FIRST_TCKN)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code")
+                        .value("CSRF_INVALID"));
+
+        assertThat(tcknRecords(email)).isZero();
+        assertThat(tcknAttempts(email)).isZero();
+
+        mvc.perform(webJson(
+                put(AuthEndpoints.TCKN),
+                session,
+                tcknBody(FIRST_TCKN)))
+                .andExpect(status().isOk());
+
+        assertThat(tcknRecords(email)).isEqualTo(1);
+        assertThat(tcknAttempts(email)).isEqualTo(1);
+    }
+
+    @Test
+    void anotherPatientCannotReuseIdentifierOrUnlockProfile()
+            throws Exception {
+
+        String owner = registered();
+        String other = registered();
+
+        String ownerToken = nativeLogin(owner);
+        String otherToken = nativeLogin(other);
+
+        mvc.perform(nativeTckn(ownerToken, FIRST_TCKN))
+                .andExpect(status().isOk());
+
+        mvc.perform(nativeTckn(otherToken, FIRST_TCKN))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code")
+                        .value("TCKN_REGISTRATION_CONFLICT"));
+
+        mvc.perform(get(AuthEndpoints.ME)
+                .header(AuthTransport.TOKEN_HEADER, otherToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tcknRegistered")
+                        .value(false));
+
+        mvc.perform(get("/api/v1/profile")
+                .header(AuthTransport.TOKEN_HEADER, otherToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code")
+                        .value("TCKN_REQUIRED"));
+
+        assertThat(tcknRecords(owner)).isEqualTo(1);
+        assertThat(tcknRecords(other)).isZero();
+
+        mvc.perform(nativeTckn(otherToken, SECOND_TCKN))
+                .andExpect(status().isOk());
+
+        assertThat(tcknRecords(other)).isEqualTo(1);
+    }
+
+    @Test
+    void inactiveAccountRetainsTcknAcrossHttpRequests()
+            throws Exception {
+
+        String owner = registered();
+        String other = registered();
+
+        String ownerToken = nativeLogin(owner);
+        String otherToken = nativeLogin(other);
+
+        mvc.perform(nativeTckn(ownerToken, FIRST_TCKN))
+                .andExpect(status().isOk());
+
+        jdbc.update("""
+                UPDATE user_account
+                SET account_status = 'INACTIVE',
+                    deactivated_at = UTC_TIMESTAMP(6)
+                WHERE email = ?
+                """, owner);
+
+        mvc.perform(nativeTckn(ownerToken, SECOND_TCKN))
+                .andExpect(status().isUnauthorized());
+
+        mvc.perform(nativeTckn(otherToken, FIRST_TCKN))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code")
+                        .value("TCKN_REGISTRATION_CONFLICT"));
+
+        assertThat(tcknRecords(owner)).isEqualTo(1);
+        assertThat(tcknRecords(other)).isZero();
+    }
+
+    @Test
+    void repeatedHttpRegistrationNeverReplacesProtectedRecord()
+            throws Exception {
+
+        String email = registered();
+        String token = nativeLogin(email);
+
+        mvc.perform(nativeTckn(token, FIRST_TCKN))
+                .andExpect(status().isOk());
+
+        long id = accountId(email);
+
+        byte[] ciphertextBefore = jdbc.queryForObject("""
+                SELECT tckn_encrypted FROM patient_tckn
+                WHERE account_id = ?
+                """, byte[].class, id);
+
+        byte[] nonceBefore = jdbc.queryForObject("""
+                SELECT encryption_nonce FROM patient_tckn
+                WHERE account_id = ?
+                """, byte[].class, id);
+
+        LocalDateTime registeredBefore = jdbc.queryForObject("""
+                SELECT registered_at FROM patient_tckn
+                WHERE account_id = ?
+                """, LocalDateTime.class, id);
+
+        mvc.perform(nativeTckn(token, FIRST_TCKN))
+                .andExpect(status().isOk());
+
+        mvc.perform(nativeTckn(token, SECOND_TCKN))
+                .andExpect(status().isConflict());
+
+        assertThat(jdbc.queryForObject("""
+                SELECT tckn_encrypted FROM patient_tckn
+                WHERE account_id = ?
+                """, byte[].class, id))
+                .containsExactly(ciphertextBefore);
+
+        assertThat(jdbc.queryForObject("""
+                SELECT encryption_nonce FROM patient_tckn
+                WHERE account_id = ?
+                """, byte[].class, id))
+                .containsExactly(nonceBefore);
+
+        assertThat(jdbc.queryForObject("""
+                SELECT registered_at FROM patient_tckn
+                WHERE account_id = ?
+                """, LocalDateTime.class, id))
+                .isEqualTo(registeredBefore);
+
+        assertThat(tcknRecords(email)).isEqualTo(1);
+        assertThat(tcknAttempts(email)).isEqualTo(3);
+    }
+
+    @Test
+    void tcknRateLimitIsSharedAcrossWebAndNativeSessions()
+            throws Exception {
+
+        String email = registered();
+
+        String token = nativeLogin(email);
+
+        WebSession web = csrf(webLogin(email));
+
+        for (int i = 0; i < 3; i++) {
+            mvc.perform(nativeTckn(token, "invalid-test-input"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code")
+                            .value("INVALID_TCKN"));
+        }
+
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(webJson(
+                    put(AuthEndpoints.TCKN),
+                    web,
+                    tcknBody("invalid-test-input")))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code")
+                            .value("INVALID_TCKN"));
+        }
+
+        String retryAfter = mvc.perform(
+                nativeTckn(token, FIRST_TCKN))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code")
+                        .value("RATE_LIMITED"))
+                .andReturn().getResponse()
+                .getHeader(HttpHeaders.RETRY_AFTER);
+
+        assertThat(retryAfter).isNotBlank();
+
+        assertThat(Long.parseLong(retryAfter))
+                .isBetween(1L, 900L);
+
+        // Logging in again cannot reset the TCKN limiter.
+
+        String freshToken = nativeLogin(email);
+
+        mvc.perform(nativeTckn(freshToken, FIRST_TCKN))
+                .andExpect(status().isTooManyRequests());
+
+        assertThat(tcknRecords(email)).isZero();
+        assertThat(tcknAttempts(email)).isEqualTo(5);
+    }
+
+    @Test
+    void tcknRegistrationDoesNotRenewIdleDeadline()
+            throws Exception {
+
+        String email = registered();
+        String token = nativeLogin(email);
+
+        Instant previousActivity = setLastActivity(
+                token, Duration.ofMinutes(10));
+
+        mvc.perform(nativeTckn(token, FIRST_TCKN))
+                .andExpect(status().isOk());
+
+        assertThat(activityOf(token))
+                .isEqualTo(previousActivity);
+
+        mvc.perform(get(AuthEndpoints.ME)
+                .header(AuthTransport.TOKEN_HEADER, token))
+                .andExpect(status().isOk());
+
+        assertThat(activityOf(token))
+                .isEqualTo(previousActivity);
+    }
+
+    @Test
+    void tcknNeverAppearsInResponsesOrApplicationLogs(
+            CapturedOutput output) throws Exception {
+
+        String first = registered();
+        String other = registered();
+
+        String firstToken = nativeLogin(first);
+        String otherToken = nativeLogin(other);
+
+        String success = mvc.perform(
+                nativeTckn(firstToken, FIRST_TCKN))
+                .andExpect(status().isOk())
+                .andReturn().getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        String conflict = mvc.perform(
+                nativeTckn(otherToken, FIRST_TCKN))
+                .andExpect(status().isConflict())
+                .andReturn().getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        String malformed = mvc.perform(nativeJson(
+                put(AuthEndpoints.TCKN),
+                "{\"tckn\":\"" + SECOND_TCKN + "\"")
+                .header(AuthTransport.TOKEN_HEADER, otherToken))
+                .andExpect(status().isBadRequest())
+                .andReturn().getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        assertThat(success + conflict + malformed)
+                .doesNotContain(FIRST_TCKN)
+                .doesNotContain(SECOND_TCKN)
+                .doesNotContain(firstToken)
+                .doesNotContain(otherToken);
+
+        assertThat(output.getAll())
+                .doesNotContain(FIRST_TCKN)
+                .doesNotContain(SECOND_TCKN)
+                .doesNotContain(firstToken)
+                .doesNotContain(otherToken);
+
+        assertThat(tcknRecords(first)).isEqualTo(1);
+        assertThat(tcknRecords(other)).isZero();
+    }
+
+    private static String tcknBody(String identifier) {
+        return "{\"tckn\":\"" + identifier + "\"}";
+    }
+
+    private MockHttpServletRequestBuilder nativeTckn(
+            String token, String identifier) {
+
+        return nativeJson(
+                put(AuthEndpoints.TCKN),
+                tcknBody(identifier))
+                .header(AuthTransport.TOKEN_HEADER, token);
+    }
+
+    private int tcknRecords(String email) {
+        return count("""
+                SELECT COUNT(*) FROM patient_tckn t
+                JOIN user_account u ON u.account_id = t.account_id
+                WHERE u.email = ?
+                """, email);
+    }
+
+    private int tcknAttempts(String email) {
+        return jdbc.queryForObject("""
+                SELECT COALESCE(SUM(r.attempt_count), 0)
+                FROM tckn_rate_limit r
+                JOIN user_account u ON u.account_id = r.account_id
+                WHERE u.email = ?
+                """, Integer.class, email);
+    }
 
 	// ---- Helpers ----
 

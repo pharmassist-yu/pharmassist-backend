@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.pharmassist.backend.auth.RateLimitKeyPolicy;
+import com.pharmassist.backend.auth.TcknKeyPolicy;
 import com.pharmassist.migration.MigrationApplication;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -104,9 +105,19 @@ public class StagingConfigurationInitializer
 			throw invalid("DB_USERNAME", "DB_USERNAME must contain 1-32 MySQL account-name characters");
 		}
 		validateOrigins(origins);
-		// The migration job never hashes rate-limit subjects, so it is not given the key.
+		// Migration jobs do not need runtime cryptographic secrets.
 		if (context.getClass() != MigrationApplication.MigrationContext.class) {
-			validateRateLimitKey(required(environment, RATE_LIMIT_KEY));
+			String rateLimitKey = required(environment, RATE_LIMIT_KEY);
+			validateRateLimitKey(rateLimitKey);
+			try {
+				TcknKeyPolicy.validate(
+						required(environment, TcknKeyPolicy.ENCRYPTION_VARIABLE),
+						required(environment, TcknKeyPolicy.LOOKUP_VARIABLE),
+						rateLimitKey);
+			}
+			catch (TcknKeyPolicy.InvalidKey rejected) {
+				throw invalid("TCKN_KEY", rejected.getMessage());
+			}
 		}
 
 		String truststoreUrl = required(environment, "DB_TRUSTSTORE_URL");

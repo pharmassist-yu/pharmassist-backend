@@ -28,6 +28,8 @@ function Invoke-Docker {
     $previousPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     # Windows PowerShell 5 uses legacy native argument quoting.
+    # Normalize Windows line endings for Linux shell commands.
+    $Arguments = @($Arguments | ForEach-Object { $_ -replace "`r", '' })
     $nativeArguments = $Arguments
     if ($PSVersionTable.PSVersion.Major -lt 7) {
         $nativeArguments = @($Arguments | ForEach-Object { $_.Replace('"', '\"') })
@@ -37,7 +39,22 @@ function Invoke-Docker {
     $output = ($lines | ForEach-Object { $_.ToString() }) -join "`n"
     if ($code -ne 0 -and -not $AllowFailure) {
         # Do not echo commands, environment data or raw container logs.
-        throw "Docker $($Arguments[0]) failed (exit $code)."
+        $operation = $Arguments[0]
+        $containerName = 'not-applicable'
+
+        $nameIndex = [Array]::IndexOf($Arguments, '--name')
+
+        if ($nameIndex -ge 0 -and
+            ($nameIndex + 1) -lt $Arguments.Count) {
+
+            $candidate = $Arguments[$nameIndex + 1]
+
+            if ($candidate -match '^pharmassist-scrum114-review-[a-f0-9]{12}-[a-z0-9-]+$') {
+                $containerName = $candidate
+            }
+        }
+
+        throw "Docker $operation failed (exit $code; fixture: $containerName)."
     }
     [pscustomobject]@{ Code = $code; Output = $output }
 }
@@ -70,7 +87,8 @@ function Start-App([string]$Suffix, [string]$Url, [string]$Truststore = 'trusted
     Set-TestEnvironment 'DB_URL' $Url
     Set-TestEnvironment 'DB_TRUSTSTORE_URL' "file:/run/secrets/$Truststore"
     $environmentNames = @('DB_URL', 'DB_USERNAME', 'DB_PASSWORD', 'PHARMASSIST_CORS_ALLOWED_ORIGINS',
-        'DB_TRUSTSTORE_URL', 'DB_TRUSTSTORE_PASSWORD', 'DB_TRUSTSTORE_TYPE', 'PHARMASSIST_RATE_LIMIT_HMAC_KEY')
+        'DB_TRUSTSTORE_URL', 'DB_TRUSTSTORE_PASSWORD', 'DB_TRUSTSTORE_TYPE', 'PHARMASSIST_RATE_LIMIT_HMAC_KEY',
+        'PHARMASSIST_TCKN_ENCRYPTION_KEY', 'PHARMASSIST_TCKN_LOOKUP_HMAC_KEY')
     if (-not $Local) {
         Set-TestEnvironment 'SPRING_FLYWAY_ENABLED' 'false'
         $environmentNames += 'SPRING_FLYWAY_ENABLED'
@@ -180,6 +198,20 @@ try {
     $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     try { $generator.GetBytes($rateLimitKeyBytes) } finally { $generator.Dispose() }
     $secretValues += [Convert]::ToBase64String($rateLimitKeyBytes)
+
+    # SCRUM-130: independent disposable TCKN runtime keys.
+    $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        for ($index = 0; $index -lt 2; $index++) {
+            $keyBytes = New-Object byte[] 32
+            $generator.GetBytes($keyBytes)
+            $secretValues += [Convert]::ToBase64String($keyBytes)
+            [Array]::Clear($keyBytes, 0, $keyBytes.Length)
+        }
+    }
+    finally {
+        $generator.Dispose()
+    }
     Set-TestEnvironment 'MYSQL_ROOT_PASSWORD' $secretValues[0]
     Set-TestEnvironment 'MYSQL_DATABASE' 'pharmassist'
     Set-TestEnvironment 'MYSQL_USER' 'pharmassist_app'
@@ -190,6 +222,8 @@ try {
     Set-TestEnvironment 'DB_TRUSTSTORE_TYPE' 'PKCS12'
     Set-TestEnvironment 'PHARMASSIST_CORS_ALLOWED_ORIGINS' 'https://app.example.invalid'
     Set-TestEnvironment 'PHARMASSIST_RATE_LIMIT_HMAC_KEY' $secretValues[4]
+    Set-TestEnvironment 'PHARMASSIST_TCKN_ENCRYPTION_KEY' $secretValues[5]
+    Set-TestEnvironment 'PHARMASSIST_TCKN_LOOKUP_HMAC_KEY' $secretValues[6]
 
     Invoke-Docker -Arguments @('network', 'create', $network) | Out-Null
     $createdNetwork = $true
@@ -208,6 +242,7 @@ chown 999:999 server.key
 chmod 0400 ca.key unrelated.key server.key
 chmod 0644 ca.pem server.pem unrelated.pem
 '@
+    Write-Host "Generating disposable TLS certificates..."
     Run-Helper 'create-certificates' $MySqlImage $certificateScript
     $mysqlMetadata = (Invoke-Docker -Arguments @('image', 'inspect', '--format', '{{json .}}', $MySqlImage)).Output | ConvertFrom-Json
     $versionEnvironment = @($mysqlMetadata.Config.Env | Where-Object { $_ -match '^MYSQL_VERSION=' })
@@ -228,6 +263,7 @@ chown 10001:10001 /tls/trusted.p12 /tls/untrusted.p12 /tls/unreadable.p12
 chmod 0400 /tls/trusted.p12 /tls/untrusted.p12
 chmod 0000 /tls/unreadable.p12
 '@
+    Write-Host "Generating disposable PKCS12 truststores..."
     Run-Helper 'create-truststores' 'eclipse-temurin:21-jdk' $truststoreScript @('--env', 'DB_TRUSTSTORE_PASSWORD')
 
     $containers.Add($mysql)
@@ -340,7 +376,7 @@ set -eu
 export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
 {
     printf "REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'pharmassist_app'@'%%';\nALTER USER 'pharmassist_app'@'%%' REQUIRE SSL;\n"
-    for table in connection_check pharmaceutical_form route_of_administration unit active_ingredient dataset_version source_document medication_product medication_source medication_route medication_active_ingredient sample_medication_import medication_section_coverage validation_record user_account spring_session spring_session_attributes auth_session_activity auth_rate_limit; do
+    for table in connection_check pharmaceutical_form route_of_administration unit active_ingredient dataset_version source_document medication_product medication_source medication_route medication_active_ingredient sample_medication_import medication_section_coverage validation_record user_account spring_session spring_session_attributes auth_session_activity auth_rate_limit patient_tckn tckn_rate_limit; do
         printf "GRANT SELECT, INSERT, UPDATE, DELETE ON pharmassist.%s TO 'pharmassist_app'@'%%';\n" "$table"
     done
     printf "GRANT SELECT ON pharmassist.flyway_schema_history TO 'pharmassist_app'@'%%';\nREVOKE CREATE ON pharmassist.flyway_schema_history FROM 'pharmassist_migrator'@'%%';\nALTER USER 'pharmassist_migrator'@'%%' ACCOUNT LOCK;\n"
@@ -352,7 +388,7 @@ export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
 mysql --protocol=TCP -h127.0.0.1 -uroot --ssl-mode=VERIFY_IDENTITY --ssl-ca=/tls/ca.pem -Nse "SELECT COUNT(*) FROM information_schema.table_privileges WHERE TABLE_SCHEMA='pharmassist' AND GRANTEE LIKE '%pharmassist_app%'; SELECT account_locked FROM mysql.user WHERE user='pharmassist_migrator';"
 '@
     $grantCheck = (Invoke-Docker -Arguments @('exec', $mysql, 'sh', '-c', $grantCheckScript)).Output.Trim() -replace "`r", ''
-    Assert-Check ($grantCheck -eq "77`nY") 'Runtime receives table DML and history SELECT after migration; migrator is locked'
+    Assert-Check ($grantCheck -eq "85`nY") 'Runtime receives table DML and history SELECT after migration; migrator is locked'
 
     $app = Start-App 'valid-staging' $url -Publish
     $baseUrl = Get-AppUrl $app
@@ -364,7 +400,7 @@ export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
 mysql --protocol=TCP -h127.0.0.1 -uroot --ssl-mode=VERIFY_IDENTITY --ssl-ca=/tls/ca.pem -Nse "SELECT GROUP_CONCAT(version ORDER BY installed_rank) FROM pharmassist.flyway_schema_history WHERE success=1; SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='pharmassist' AND table_name='medication_product';"
 '@
     $migrations = (Invoke-Docker -Arguments @('exec', $mysql, 'sh', '-c', $migrationScript)).Output.Trim()
-    Assert-Check ($migrations -match '^1,2,2\.1,3,4,5\r?\n1$') 'Flyway V1/V2/V2.1/V3/V4/V5 migrated successfully and core medication table exists'
+    Assert-Check ($migrations -match '^1,2,2\.1,3,4,5,6\r?\n1$') 'Flyway V1/V2/V2.1/V3/V4/V5/V6 migrated successfully and core medication table exists'
     $tlsScript = @'
 export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
 mysql --protocol=TCP -h127.0.0.1 -uroot --ssl-mode=VERIFY_IDENTITY --ssl-ca=/tls/ca.pem -Nse "SELECT DISTINCT s.VARIABLE_VALUE FROM performance_schema.status_by_thread s JOIN performance_schema.threads t ON t.THREAD_ID=s.THREAD_ID WHERE t.PROCESSLIST_USER='pharmassist_app' AND s.VARIABLE_NAME='Ssl_version';"
@@ -397,7 +433,7 @@ mysql --protocol=TCP -h127.0.0.1 -uroot --ssl-mode=VERIFY_IDENTITY --ssl-ca=/tls
     $localPing = Invoke-RestMethod "$localBaseUrl/api/ping" -TimeoutSec 3
     Assert-Check ($localPing.status -eq 'ok') 'Local image ping endpoint returns ok'
     $localMigrations = (Invoke-Docker -Arguments @('exec', $mysql, 'sh', '-c', $migrationScript)).Output.Trim()
-    Assert-Check ($localMigrations -match '^1,2,2\.1,3,4,5\r?\n1$') 'Local image preserves Flyway V1/V2/V2.1/V3/V4/V5 on the isolated database'
+    Assert-Check ($localMigrations -match '^1,2,2\.1,3,4,5,6\r?\n1$') 'Local image preserves Flyway V1/V2/V2.1/V3/V4/V5/V6 on the isolated database'
     $localOverride = Start-App 'local-server-port' $localUrl -Local -OmitProfile -Publish -ContainerPort 8181 -ExtraEnvironment @{
         PORT = '9099'
         SERVER_PORT = '8181'

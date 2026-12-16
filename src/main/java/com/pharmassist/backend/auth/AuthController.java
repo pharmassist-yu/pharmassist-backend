@@ -45,11 +45,14 @@ public class AuthController {
 	private final AuthService authService;
 	private final AuthSessionService sessionService;
 	private final ClientAddress clientAddress;
+	private final TcknService tcknService;
 
-	AuthController(AuthService authService, AuthSessionService sessionService, ClientAddress clientAddress) {
+	AuthController(AuthService authService, AuthSessionService sessionService,
+			ClientAddress clientAddress, TcknService tcknService) {
 		this.authService = authService;
 		this.sessionService = sessionService;
 		this.clientAddress = clientAddress;
+		this.tcknService = tcknService;
 	}
 
 	/** Public patient registration: the role is always PATIENT and no session is created. */
@@ -65,9 +68,10 @@ public class AuthController {
 	LoginResponse login(@RequestBody Map<String, Object> body, HttpServletRequest request,
 			HttpServletResponse response) {
 		Account account = authService.authenticate(AccountInput.login(body), clientAddress.of(request));
+		Boolean registered = tcknRegistered(account.id(), account.role());
 		sessionService.establish(account, request, response);
 		return new LoginResponse(Long.toString(account.id()), account.fullName(), account.role(),
-				tcknRegistered(account.role()));
+				registered);
 	}
 
 	@PostMapping("/logout")
@@ -83,7 +87,7 @@ public class AuthController {
 	MeResponse me(HttpServletRequest request) {
 		SessionAccount account = currentAccount(request);
 		return new MeResponse(Long.toString(account.accountId()), account.fullName(), account.email(), account.role(),
-				tcknRegistered(account.role()));
+				tcknRegistered(account.accountId(), account.role()));
 	}
 
 	/** Qualifying UI activity: the only request, besides login, that moves the idle deadline. */
@@ -152,9 +156,9 @@ public class AuthController {
 		return account;
 	}
 
-	/** Patient-only flag; TCKN storage belongs to the later profile work, so it is false until then. */
-	private static Boolean tcknRegistered(String role) {
-		return "PATIENT".equals(role) ? Boolean.FALSE : null;
+	/** Patient-only flag backed by the current persisted registration state. */
+	private Boolean tcknRegistered(long accountId, String role) {
+		return "PATIENT".equals(role) ? tcknService.isRegistered(accountId) : null;
 	}
 
 	record MessageResponse(String message) {

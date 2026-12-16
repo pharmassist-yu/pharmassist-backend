@@ -60,6 +60,8 @@ class StagingConfigurationTest {
 	private Path truststore;
 
 	private String rateLimitKey;
+	private String tcknEncryptionKey;
+	private String tcknLookupKey;
 
 	private final List<String> rejectedValues = new ArrayList<>();
 
@@ -68,6 +70,8 @@ class StagingConfigurationTest {
 	void createIsolatedTruststore() throws Exception {
 		BEANS_CREATED.set(0);
 		rateLimitKey = randomKey(32);
+		tcknEncryptionKey = randomKey(32);
+		tcknLookupKey = randomKey(32);
 		truststore = temporaryDirectory.resolve("mysql-truststore.p12");
 		KeyStore keyStore = KeyStore.getInstance("PKCS12");
 		keyStore.load(null, TRUSTSTORE_PASSWORD.toCharArray());
@@ -78,7 +82,8 @@ class StagingConfigurationTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = { "DB_URL", "DB_USERNAME", "DB_PASSWORD", "PHARMASSIST_CORS_ALLOWED_ORIGINS",
-			"DB_TRUSTSTORE_URL", "DB_TRUSTSTORE_PASSWORD", "PHARMASSIST_RATE_LIMIT_HMAC_KEY" })
+			"DB_TRUSTSTORE_URL", "DB_TRUSTSTORE_PASSWORD", "PHARMASSIST_RATE_LIMIT_HMAC_KEY",
+			"PHARMASSIST_TCKN_ENCRYPTION_KEY", "PHARMASSIST_TCKN_LOOKUP_HMAC_KEY" })
 	void missingRequiredVariableFailsBeforeAnyBeanIsCreated(String variable) {
 		Map<String, Object> variables = stagingVariables();
 		variables.remove(variable);
@@ -95,7 +100,8 @@ class StagingConfigurationTest {
 
 	static Stream<Arguments> requiredVariableBlanks() {
 		return Stream.of("DB_URL", "DB_USERNAME", "DB_PASSWORD", "PHARMASSIST_CORS_ALLOWED_ORIGINS",
-				"DB_TRUSTSTORE_URL", "DB_TRUSTSTORE_PASSWORD", "PHARMASSIST_RATE_LIMIT_HMAC_KEY")
+				"DB_TRUSTSTORE_URL", "DB_TRUSTSTORE_PASSWORD", "PHARMASSIST_RATE_LIMIT_HMAC_KEY",
+				"PHARMASSIST_TCKN_ENCRYPTION_KEY", "PHARMASSIST_TCKN_LOOKUP_HMAC_KEY")
 				.flatMap(variable -> Stream.of("", "   ").map(blank -> Arguments.of(variable, blank)));
 	}
 
@@ -581,6 +587,98 @@ class StagingConfigurationTest {
 		}
 	}
 
+	@ParameterizedTest
+    @ValueSource(strings = {
+        "PHARMASSIST_TCKN_ENCRYPTION_KEY",
+        "PHARMASSIST_TCKN_LOOKUP_HMAC_KEY"
+    })
+    void cloudRuntimeRequiresTcknKeysBeforeAnyBeanIsCreated(String variable) {
+        Map<String, Object> variables = cloudRuntimeVariables();
+        variables.remove(variable);
+
+        assertRejected(variables, Map.of(), true,
+                "REQUIRED_VARIABLE", variable);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "PHARMASSIST_TCKN_ENCRYPTION_KEY",
+        "PHARMASSIST_TCKN_LOOKUP_HMAC_KEY"
+    })
+    void rejectsInvalidTcknKeysWithoutExposingThem(String variable) {
+        for (String key : new String[] {
+                "synthetic-invalid-tckn-key!!!",
+                randomKey(31),
+                randomKey(33),
+                Base64.getEncoder().encodeToString(new byte[32])
+        }) {
+            rejectedValues.add(key);
+
+            Map<String, Object> variables = stagingVariables();
+            variables.put(variable, key);
+
+            assertRejected(variables, Map.of(),
+                    "TCKN_KEY", variable);
+        }
+    }
+
+    @Test
+    void rejectsIdenticalTcknKeysBeforeAnyBeanIsCreated() {
+        Map<String, Object> variables = cloudRuntimeVariables();
+
+        variables.put("PHARMASSIST_TCKN_LOOKUP_HMAC_KEY",
+                tcknEncryptionKey);
+
+        assertRejected(variables, Map.of(), true,
+                "TCKN_KEY", "independent");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "PHARMASSIST_TCKN_ENCRYPTION_KEY",
+        "PHARMASSIST_TCKN_LOOKUP_HMAC_KEY"
+    })
+    void rejectsTcknKeyReusedFromRateLimiting(String variable) {
+        Map<String, Object> variables = cloudRuntimeVariables();
+
+        variables.put(variable, rateLimitKey);
+
+        assertRejected(variables, Map.of(), true,
+                "TCKN_KEY", "independent");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "absent", "invalid" })
+    void migrationContextDoesNotRequireTcknKeys(String state) {
+        for (boolean cloudRuntime : new boolean[] { false, true }) {
+            Map<String, Object> variables = stagingVariables();
+
+            variables.put("DB_USERNAME", "pharmassist_migrator");
+
+            for (String variable : new String[] {
+                    "PHARMASSIST_TCKN_ENCRYPTION_KEY",
+                    "PHARMASSIST_TCKN_LOOKUP_HMAC_KEY",
+                    "PHARMASSIST_RATE_LIMIT_HMAC_KEY"
+            }) {
+                if (state.equals("absent")) {
+                    variables.remove(variable);
+                }
+                else {
+                    variables.put(variable, "invalid synthetic key!");
+                }
+            }
+
+            BEANS_CREATED.set(0);
+
+            try (ConfigurableApplicationContext context =
+                    start(variables, Map.of(), cloudRuntime, true)) {
+                assertThat(context).isExactlyInstanceOf(
+                        MigrationApplication.MigrationContext.class);
+                assertThat(BEANS_CREATED).hasValue(1);
+            }
+        }
+    }
+
 	private static String randomKey(int length) {
 		byte[] key = new byte[length];
 		new SecureRandom().nextBytes(key);
@@ -787,6 +885,8 @@ class StagingConfigurationTest {
 		variables.put("DB_TRUSTSTORE_URL", truststore.toUri().toString());
 		variables.put("DB_TRUSTSTORE_PASSWORD", TRUSTSTORE_PASSWORD);
 		variables.put("PHARMASSIST_RATE_LIMIT_HMAC_KEY", rateLimitKey);
+		variables.put("PHARMASSIST_TCKN_ENCRYPTION_KEY", tcknEncryptionKey);
+		variables.put("PHARMASSIST_TCKN_LOOKUP_HMAC_KEY", tcknLookupKey);
 		return variables;
 	}
 
@@ -875,7 +975,7 @@ class StagingConfigurationTest {
 		StringWriter trace = new StringWriter();
 		failure.printStackTrace(new PrintWriter(trace));
 		assertThat(trace.toString())
-				.doesNotContain(TEST_PASSWORD, TRUSTSTORE_PASSWORD, "synthetic-override-secret", "synthetic-url-secret", rateLimitKey);
+				.doesNotContain(TEST_PASSWORD, TRUSTSTORE_PASSWORD, "synthetic-override-secret", "synthetic-url-secret", rateLimitKey, tcknEncryptionKey, tcknLookupKey);
 		for (String rejected : rejectedValues) {
 			assertThat(trace.toString()).doesNotContain(rejected);
 		}

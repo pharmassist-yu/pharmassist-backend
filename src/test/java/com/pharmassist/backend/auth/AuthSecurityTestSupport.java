@@ -17,4 +17,9 @@ public class AuthSecurityTestSupport {
 	AuthSessionRepository authSessionRepository() {
 		return Mockito.mock(AuthSessionRepository.class);
 	}
+
+	@Bean
+	TcknRepository tcknRepository() {
+		return Mockito.mock(TcknRepository.class);
+	}
 }

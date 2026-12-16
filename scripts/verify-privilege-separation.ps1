@@ -35,15 +35,15 @@ $runSucceeded = $false
 $savedEnvironment = @{}
 $created = @{ Network = $false; Tls = $false; Data = $false }
 $fixtureDirectory = Join-Path ([IO.Path]::GetTempPath()) $prefix
-$expectedHistory = "1`t1238033334`t1`n2`t270210483`t1`n2.1`t-1481248648`t1`n3`t871703047`t1`n4`t772848217`t1`n5`t2075387523`t1"
+$expectedHistory = "1`t1238033334`t1`n2`t270210483`t1`n2.1`t-1481248648`t1`n3`t871703047`t1`n4`t772848217`t1`n5`t2075387523`t1`n6`t-605039843`t1"
 $applicationTables = @('connection_check', 'pharmaceutical_form', 'route_of_administration', 'unit',
     'active_ingredient', 'dataset_version', 'source_document', 'medication_product', 'medication_source',
     'medication_route', 'medication_active_ingredient', 'sample_medication_import', 'medication_section_coverage',
     'validation_record', 'user_account', 'spring_session', 'spring_session_attributes', 'auth_session_activity',
-    'auth_rate_limit')
+    'auth_rate_limit', 'patient_tckn', 'tckn_rate_limit')
 # Tables added after the V1/V2 baseline that the incremental upgrade scenario rolls back and re-applies.
 $upgradeTables = @('sample_medication_import', 'medication_section_coverage', 'validation_record', 'user_account',
-    'spring_session', 'spring_session_attributes', 'auth_session_activity', 'auth_rate_limit')
+    'spring_session', 'spring_session_attributes', 'auth_session_activity', 'auth_rate_limit', 'patient_tckn', 'tckn_rate_limit')
 if ($DataRepository -and -not $RunMaven) { throw '-DataRepository requires -RunMaven.' }
 if (-not $EvidenceDirectory) {
     $EvidenceDirectory = Join-Path ([Environment]::GetFolderPath('Desktop')) ("PharmAssist-SCRUM114-Evidence\" +
@@ -143,12 +143,12 @@ function Invoke-Sql {
     $arguments = @('exec', '--interactive', '-e', 'MYSQL_PWD', '-e', 'PA_DB', '-e', 'PA_USER', '-e', 'PA_SSL')
     $shell = 'export MYSQL_HISTFILE=/dev/null; if [ -n "${PA_DB:-}" ]; then set -- "$PA_DB"; else set --; fi; exec ' + $client + ' -N -s --raw "$@"'
     if ($InspectArguments) {
-        for ($index = 0; $index -lt $script:secretValues.Count; $index++) {
+        for ($index = 0; $index -lt $script:sqlSecretValues.Count; $index++) {
             $key = "PA_SCAN_SECRET_$index"
-            Set-TestEnvironment $key $script:secretValues[$index]
+            Set-TestEnvironment $key $script:sqlSecretValues[$index]
             $arguments += @('-e', $key)
             $escapedKey = "PA_SCAN_ESCAPED_$index"
-            Set-TestEnvironment $escapedKey (ConvertTo-SqlLiteral $script:secretValues[$index])
+            Set-TestEnvironment $escapedKey (ConvertTo-SqlLiteral $script:sqlSecretValues[$index])
             $arguments += @('-e', $escapedKey)
         }
         # SLEEP keeps the real mysql client alive while its argv is inspected. awk reads
@@ -206,7 +206,8 @@ function Set-AppEnvironment([string]$User, [string]$Password, [string]$Url) {
 }
 
 $appEnvironment = @('SPRING_PROFILES_ACTIVE', 'DB_URL', 'DB_USERNAME', 'DB_PASSWORD', 'PHARMASSIST_CORS_ALLOWED_ORIGINS',
-    'DB_TRUSTSTORE_URL', 'DB_TRUSTSTORE_PASSWORD', 'DB_TRUSTSTORE_TYPE', 'PHARMASSIST_RATE_LIMIT_HMAC_KEY')
+    'DB_TRUSTSTORE_URL', 'DB_TRUSTSTORE_PASSWORD', 'DB_TRUSTSTORE_TYPE', 'PHARMASSIST_RATE_LIMIT_HMAC_KEY',
+    'PHARMASSIST_TCKN_ENCRYPTION_KEY', 'PHARMASSIST_TCKN_LOOKUP_HMAC_KEY')
 
 function Start-Runtime([string]$Suffix, [string]$User, [string]$Password, [string]$Url = $script:stagingUrl,
                        [switch]$Publish, [hashtable]$ExtraEnvironment = @{}) {
@@ -238,8 +239,8 @@ function Invoke-Migrator([string]$Suffix, [string]$Password) {
     $containers.Add($name)
     $arguments = @('run', '--name', $name, '--network', $network,
         '--mount', "type=volume,src=$tlsVolume,dst=/run/secrets,readonly")
-    # The migration job does not hash rate-limit subjects and is not given the HMAC key.
-    foreach ($key in ($appEnvironment | Where-Object { $_ -ne 'PHARMASSIST_RATE_LIMIT_HMAC_KEY' })) { $arguments += @('--env', $key) }
+    # Migration jobs receive no runtime cryptographic keys.
+    foreach ($key in ($appEnvironment | Where-Object { $_ -notin @('PHARMASSIST_RATE_LIMIT_HMAC_KEY', 'PHARMASSIST_TCKN_ENCRYPTION_KEY', 'PHARMASSIST_TCKN_LOOKUP_HMAC_KEY') })) { $arguments += @('--env', $key) }
     $arguments += @('--entrypoint', 'java', $Image, '-XX:MaxRAMPercentage=75.0',
         '-Dloader.main=com.pharmassist.migration.MigrationApplication', '-cp', '/app/app.jar',
         'org.springframework.boot.loader.launch.PropertiesLauncher')
@@ -341,8 +342,13 @@ try {
     $rootPassword = New-Secret 'admin'; $migratorPassword = New-Secret 'migrator'; $appPassword = New-Secret 'app'
     $testPassword = New-Secret 'test'; $truststorePassword = New-Secret 'store'
     $rateLimitKey = New-RateLimitKey
-    $secretValues = @($rootPassword, $migratorPassword, $appPassword, $testPassword, $truststorePassword, $rateLimitKey)
+    $tcknEncryptionKey = New-RateLimitKey
+    $tcknLookupKey = New-RateLimitKey
+    $sqlSecretValues = @($rootPassword, $migratorPassword, $appPassword, $testPassword, $truststorePassword)
+    $secretValues = $sqlSecretValues + @($rateLimitKey, $tcknEncryptionKey, $tcknLookupKey)
     Set-TestEnvironment 'PHARMASSIST_RATE_LIMIT_HMAC_KEY' $rateLimitKey
+    Set-TestEnvironment 'PHARMASSIST_TCKN_ENCRYPTION_KEY' $tcknEncryptionKey
+    Set-TestEnvironment 'PHARMASSIST_TCKN_LOOKUP_HMAC_KEY' $tcknLookupKey
     Set-TestEnvironment 'MYSQL_ROOT_PASSWORD' $rootPassword
     Set-TestEnvironment 'DB_TRUSTSTORE_PASSWORD' $truststorePassword
     Set-TestEnvironment 'PA_NONCE' $nonce
@@ -457,7 +463,7 @@ GRANT SELECT ON $schemaGrant.* TO 'pharmassist_app'@'%';
     Assert-Check ($migration.Logs -notmatch '(?i)tomcat|netty|undertow|web server|Started BackendApplication' -and
         ($migration.Ports -eq '{}' -or $migration.Ports -eq 'null')) 'Migrator process starts no web server and publishes no port'
     $history = Get-History
-    Assert-Check ($history -eq $expectedHistory) 'Flyway V1/V2/V2.1/V3/V4/V5 succeeded with checksums 1238033334 / 270210483 / -1481248648 / 871703047 / 772848217 / 2075387523'
+    Assert-Check ($history -eq $expectedHistory) 'Flyway V1/V2/V2.1/V3/V4/V5/V6 succeeded with checksums 1238033334 / 270210483 / -1481248648 / 871703047 / 772848217 / 2075387523 / -605039843'
     $v4Keys = (Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (@"
 SELECT
  (SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$schema' AND TABLE_NAME='medication_product' AND INDEX_NAME='uq_medication_product_dataset_version' AND NON_UNIQUE=0),
@@ -507,6 +513,53 @@ SELECT
         $null = Assert-RuntimeRejected $name $rule "Normal cloud runtime rejects a $setting rate-limit HMAC key before connecting" -BeforeConnection
     }
 
+
+    foreach ($key in @(
+        'PHARMASSIST_TCKN_ENCRYPTION_KEY',
+        'PHARMASSIST_TCKN_LOOKUP_HMAC_KEY'
+    )) {
+        $suffix = if ($key -like '*ENCRYPTION*') {
+            'encryption'
+        } else {
+            'lookup'
+        }
+
+        foreach ($setting in @('missing', 'invalid', 'reused')) {
+            $override = switch ($setting) {
+                'missing' { $null }
+                'invalid' { 'invalid-synthetic-tckn-key!' }
+                'reused'  { $rateLimitKey }
+            }
+
+            $rule = if ($setting -eq 'missing') {
+                'REQUIRED_VARIABLE'
+            } else {
+                'TCKN_KEY'
+            }
+
+            $extra = @{}
+            $extra[$key] = $override
+
+            $name = Start-Runtime "runtime-tckn-$suffix-$setting" `
+                'pharmassist_app' $appPassword -Publish `
+                -ExtraEnvironment $extra
+
+            $null = Assert-RuntimeRejected $name $rule `
+                "Runtime rejects $setting TCKN $suffix key before connecting" `
+                -BeforeConnection
+        }
+    }
+
+    $name = Start-Runtime 'runtime-tckn-identical-keys' `
+        'pharmassist_app' $appPassword -Publish `
+        -ExtraEnvironment @{
+            PHARMASSIST_TCKN_LOOKUP_HMAC_KEY = $tcknEncryptionKey
+        }
+
+    $null = Assert-RuntimeRejected $name 'TCKN_KEY' `
+        'Runtime rejects identical TCKN keys before connecting' `
+        -BeforeConnection
+
     # ---- Runtime with the app account and Flyway disabled.
     $runtime = Start-Runtime 'runtime' 'pharmassist_app' $appPassword -Publish
     $base = Wait-Healthy $runtime
@@ -514,7 +567,7 @@ SELECT
     Assert-Check ((Invoke-RestMethod "$base/api/ping" -TimeoutSec 3).status -eq 'ok') 'Runtime /api/ping returns ok'
     $runtimeLogs = (Invoke-Docker -Arguments @('logs', $runtime)).Output
     Assert-Check ($runtimeLogs -notmatch 'Migrating schema|Successfully applied|Creating Schema History' -and
-        $runtimeLogs -match 'Successfully validated 6 migrations') 'Runtime only validates Flyway history read-only; it never migrates'
+        $runtimeLogs -match 'Successfully validated 7 migrations') 'Runtime only validates Flyway history read-only; it never migrates'
     $tls = (Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql (
         "SELECT DISTINCT s.VARIABLE_VALUE FROM performance_schema.status_by_thread s JOIN performance_schema.threads t ON t.THREAD_ID=s.THREAD_ID WHERE t.PROCESSLIST_USER='pharmassist_app' AND s.VARIABLE_NAME='Ssl_version'")).Output.Trim()
     Assert-Check ($tls -match '^TLSv1\.[23]$') "Runtime sessions use verified TLS ($tls)"
@@ -581,19 +634,19 @@ FROM flyway_schema_history WHERE version='2';
         }
         Assert-Check ((Get-History) -eq $expectedHistory) ("History restored after the " + $fault.Name + ' probe')
     }
-    # ---- Incremental upgrade mirroring the live staging database (V1/V2 applied; V2.1, V3, V4 and V5 not yet applied).
-    # Local admin fault injection only: reproduce that state, prove the runtime refuses it, then apply V2.1-V5
+    # ---- Historical incremental upgrade fixture (V1/V2 applied; V2.1, V3, V4, V5 and V6 not yet applied).
+    # Local admin fault injection only: reproduce that state, prove the runtime refuses it, then apply V2.1-V6
     # with the same restricted migrator, unlocked only for the job, and restore the runtime grants.
     $rollback = (@($upgradeTables | ForEach-Object { "REVOKE SELECT, INSERT, UPDATE, DELETE ON $schema.$_ FROM 'pharmassist_app'@'%';" }) +
-        "DROP TABLE auth_session_activity, spring_session_attributes, auth_rate_limit, spring_session, user_account;" +
+        "DROP TABLE patient_tckn, tckn_rate_limit, auth_session_activity, spring_session_attributes, auth_rate_limit, spring_session, user_account;" +
         "DROP TABLE validation_record, medication_section_coverage, sample_medication_import;" +
         "DROP INDEX uq_medication_product_dataset_version ON medication_product;" +
-        "DELETE FROM flyway_schema_history WHERE version IN ('2.1','3','4','5');") -join "`n"
+        "DELETE FROM flyway_schema_history WHERE version IN ('2.1','3','4','5','6');") -join "`n"
     Invoke-Sql -User 'root' -Password $rootPassword -Socket -Database $schema -Sql $rollback | Out-Null
     Assert-Check ((Get-History) -eq "1`t1238033334`t1`n2`t270210483`t1") 'Upgrade fixture reproduces a V1/V2-only staging database'
     $beforeUpgrade = Start-Runtime 'runtime-before-upgrade' 'pharmassist_app' $appPassword -Publish
-    $null = Assert-RuntimeRejected $beforeUpgrade 'SCHEMA_NOT_READY' 'Runtime refuses to serve a V1/V2 database before V2.1, V3, V4 and V5 are applied'
-    $results.L1.Scenarios += 'pending V2.1-V5 upgrade: SCHEMA_NOT_READY'
+    $null = Assert-RuntimeRejected $beforeUpgrade 'SCHEMA_NOT_READY' 'Runtime refuses to serve a V1/V2 database before V2.1, V3, V4, V5 and V6 are applied'
+    $results.L1.Scenarios += 'pending V2.1-V6 upgrade: SCHEMA_NOT_READY'
     Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql "ALTER USER 'pharmassist_migrator'@'%' ACCOUNT UNLOCK;" | Out-Null
     $upgrade = Invoke-Migrator 'migrator-upgrade' $migratorPassword
     Invoke-Sql -User 'root' -Password $rootPassword -Socket -Sql ((@($upgradeTables | ForEach-Object {
@@ -601,9 +654,403 @@ FROM flyway_schema_history WHERE version='2';
         "ALTER USER 'pharmassist_migrator'@'%' ACCOUNT LOCK;") -join "`n") | Out-Null
     Assert-Check ($upgrade.Code -eq 0 -and $upgrade.Logs -match 'MIGRATION_COMPLETE' -and $upgrade.Logs -match 'to version "2\.1' -and
         $upgrade.Logs -match 'to version "3 ' -and $upgrade.Logs -match 'to version "4 ' -and $upgrade.Logs -match 'to version "5 ' -and
-        $upgrade.Logs -notmatch 'to version "(1|2) ' -and (Get-History) -eq $expectedHistory) 'Restricted migrator applies only V2.1, V3, V4 and V5 to a V1/V2 database; V1/V2 history is unchanged'
+        $upgrade.Logs -match 'to version "6 ' -and
+        $upgrade.Logs -notmatch 'to version "(1|2) ' -and (Get-History) -eq $expectedHistory) 'Restricted migrator applies only V2.1, V3, V4, V5 and V6 to a V1/V2 database; V1/V2 history is unchanged'
     $afterUpgrade = Start-Runtime 'runtime-after-upgrade' 'pharmassist_app' $appPassword -Publish
-    Assert-Check ($null -ne (Wait-Healthy $afterUpgrade)) 'Runtime reports health UP after V2.1-V5, the runtime grants and migrator re-lock'
+    Assert-Check ($null -ne (Wait-Healthy $afterUpgrade)) 'Runtime reports health UP after V2.1-V6, the runtime grants and migrator re-lock'
+
+
+    # ---- SCRUM-130 direct V5-to-V6 upgrade.
+    # Runs exclusively inside the disposable local fixture.
+    # Never execute these downgrade probes against shared data.
+
+    $v5Email = 'v5-upgrade@example.invalid'
+    $v5InactiveEmail = 'v5-inactive@example.invalid'
+    $v5Password = 'Synthetic-' + [guid]::NewGuid().ToString('N')
+
+    $script:secretValues += @($v5Password)
+
+    $v5Base = Wait-Healthy $afterUpgrade
+
+    if (-not $v5Base) {
+        throw 'Upgrade fixture runtime is unavailable.'
+    }
+
+    $nativeHeaders = @{
+        'X-Auth-Transport' = 'native'
+    }
+
+    $registrationBody = @{
+        fullName = 'Synthetic Upgrade Patient'
+        email = $v5Email
+        password = $v5Password
+    } | ConvertTo-Json -Compress
+
+    $loginBody = @{
+        email = $v5Email
+        password = $v5Password
+    } | ConvertTo-Json -Compress
+
+    try {
+        $registrationResponse = Invoke-WebRequest `
+            "$v5Base/api/v1/auth/register" `
+            -Method POST `
+            -Headers $nativeHeaders `
+            -ContentType 'application/json' `
+            -Body $registrationBody `
+            -UseBasicParsing `
+            -TimeoutSec 30
+
+        $loginResponse = Invoke-WebRequest `
+            "$v5Base/api/v1/auth/login" `
+            -Method POST `
+            -Headers $nativeHeaders `
+            -ContentType 'application/json' `
+            -Body $loginBody `
+            -UseBasicParsing `
+            -TimeoutSec 30
+    }
+    catch {
+        throw 'Synthetic account or session creation failed.'
+    }
+
+    $v5Token = [string]$loginResponse.Headers['X-Auth-Token']
+
+    if ([string]::IsNullOrWhiteSpace($v5Token)) {
+        throw 'Synthetic session credential was not issued.'
+    }
+
+    $script:secretValues += @($v5Token)
+
+    $loginState = $loginResponse.Content | ConvertFrom-Json
+
+    Assert-Check (
+        $registrationResponse.StatusCode -eq 201 -and
+        $loginResponse.StatusCode -eq 200 -and
+        $loginState.role -eq 'PATIENT' -and
+        $loginState.tcknRegistered -eq $false
+    ) 'V5 upgrade fixture has a real authenticated patient session'
+
+    # Stop runtime processes before changing the disposable schema.
+
+    foreach ($runningRuntime in @($runtime, $afterUpgrade)) {
+        $running = (Invoke-Docker -Arguments @(
+            'inspect', '--format', '{{.State.Running}}',
+            $runningRuntime
+        )).Output.Trim()
+
+        if ($running -eq 'true') {
+            Invoke-Docker -Arguments @(
+                'stop', $runningRuntime
+            ) | Out-Null
+        }
+    }
+
+    $emptyTcknSql = @"
+SELECT
+ (SELECT COUNT(*) FROM patient_tckn),
+ (SELECT COUNT(*) FROM tckn_rate_limit);
+"@
+
+    $emptyTckn = (Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Database $schema `
+        -Sql $emptyTcknSql
+    ).Output.Trim()
+
+    Assert-Check (
+        $emptyTckn -eq "0`t0"
+    ) 'Disposable fixture contains no existing TCKN registrations or attempts'
+
+    # Reproduce the V5-only schema using the local admin.
+    # Existing authentication records are deliberately retained.
+
+    $rollbackV6 = @"
+REVOKE SELECT, INSERT, UPDATE, DELETE
+ ON $schema.patient_tckn FROM 'pharmassist_app'@'%';
+
+REVOKE SELECT, INSERT, UPDATE, DELETE
+ ON $schema.tckn_rate_limit FROM 'pharmassist_app'@'%';
+
+DROP TABLE patient_tckn, tckn_rate_limit;
+
+DELETE FROM flyway_schema_history WHERE version='6';
+"@
+
+    Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Database $schema `
+        -Sql $rollbackV6 | Out-Null
+
+    $v5ExpectedHistory = (
+        $expectedHistory -split "`n" |
+        Where-Object { $_ -notmatch '^6\s' }
+    ) -join "`n"
+
+    $v5InventorySql = @"
+SELECT COUNT(*)
+FROM information_schema.tables
+WHERE table_schema=DATABASE()
+ AND table_type='BASE TABLE'
+ AND table_name <> 'flyway_schema_history';
+"@
+
+    $v5TableCount = (Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Database $schema `
+        -Sql $v5InventorySql
+    ).Output.Trim()
+
+    Assert-Check (
+        (Get-History) -eq $v5ExpectedHistory -and
+        $v5TableCount -eq '19'
+    ) 'Direct upgrade fixture contains exactly the V5 schema and its six history entries'
+
+    # Create a synthetic inactive account using an existing encoded
+    # password hash. No plaintext password enters SQL.
+
+    $inactiveSql = @"
+INSERT INTO user_account (
+ email, full_name, password_hash, role,
+ account_status, deactivated_at
+)
+SELECT
+ '$v5InactiveEmail',
+ 'Synthetic Inactive Patient',
+ password_hash,
+ 'PATIENT',
+ 'INACTIVE',
+ UTC_TIMESTAMP(6)
+FROM user_account
+WHERE email='$v5Email';
+"@
+
+    Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Database $schema `
+        -Sql $inactiveSql | Out-Null
+
+    $fixtureCountsSql = @"
+SELECT
+ (SELECT COUNT(*) FROM user_account
+  WHERE email IN ('$v5Email','$v5InactiveEmail')),
+ (SELECT COUNT(*) FROM spring_session) > 0,
+ (SELECT COUNT(*) FROM spring_session_attributes) > 0,
+ (SELECT COUNT(*) FROM auth_session_activity) > 0,
+ (SELECT COUNT(*) FROM auth_rate_limit) > 0;
+"@
+
+    $fixtureCounts = (Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Database $schema `
+        -Sql $fixtureCountsSql
+    ).Output.Trim()
+
+    Assert-Check (
+        $fixtureCounts -eq "2`t1`t1`t1`t1"
+    ) 'V5 fixture includes active and inactive accounts, session attributes, activity and rate limits'
+
+    # Hash the existing rows for comparison in memory.
+    # Never print or persist account hashes or session credentials.
+
+    $v5SnapshotSql = @"
+SELECT SHA2(CONCAT_WS('|',
+ account_id, email, full_name, password_hash,
+ role, account_status,
+ COALESCE(CAST(deactivated_at AS CHAR),'NULL'),
+ created_at, updated_at
+),256)
+FROM user_account ORDER BY account_id;
+
+SELECT SHA2(CONCAT_WS('|',
+ primary_id, session_id, creation_time, last_access_time,
+ max_inactive_interval, expiry_time,
+ COALESCE(principal_name,'NULL')
+),256)
+FROM spring_session ORDER BY primary_id;
+
+SELECT SHA2(CONCAT_WS('|',
+ session_primary_id, attribute_name, HEX(attribute_bytes)
+),256)
+FROM spring_session_attributes
+ORDER BY session_primary_id, attribute_name;
+
+SELECT SHA2(CONCAT_WS('|',
+ session_primary_id, account_id, last_activity_at, created_at
+),256)
+FROM auth_session_activity ORDER BY session_primary_id;
+
+SELECT SHA2(CONCAT_WS('|',
+ limit_scope, HEX(subject_hash), window_started_at,
+ attempt_count,
+ COALESCE(CAST(blocked_until AS CHAR),'NULL'),
+ updated_at
+),256)
+FROM auth_rate_limit ORDER BY limit_scope, subject_hash;
+
+SELECT SHA2(CONCAT_WS('|',
+ installed_rank, version, description, type, script,
+ checksum, installed_by, installed_on, execution_time, success
+),256)
+FROM flyway_schema_history
+WHERE version <> '6' ORDER BY installed_rank;
+"@
+
+    $v5Before = (Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Database $schema `
+        -Sql $v5SnapshotSql
+    ).Output.Trim() -replace "`r", ''
+
+    # Current runtime must refuse a V5-only database.
+
+    $beforeV6 = Start-Runtime `
+        'runtime-before-v6' `
+        'pharmassist_app' `
+        $appPassword `
+        -Publish
+
+    $null = Assert-RuntimeRejected `
+        $beforeV6 `
+        'SCHEMA_NOT_READY' `
+        'V6 runtime refuses a V5-only database before HTTP starts'
+
+    $results.L1.Scenarios += 'pending V6 upgrade: SCHEMA_NOT_READY'
+
+    # Apply only V6 using the restricted migrator.
+
+    Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Sql "ALTER USER 'pharmassist_migrator'@'%' ACCOUNT UNLOCK;" |
+        Out-Null
+
+    try {
+        $v6Upgrade = Invoke-Migrator `
+            'migrator-v5-to-v6' `
+            $migratorPassword
+    }
+    finally {
+        Invoke-Sql `
+            -User 'root' `
+            -Password $rootPassword `
+            -Socket `
+            -Sql "ALTER USER 'pharmassist_migrator'@'%' ACCOUNT LOCK;" |
+            Out-Null
+    }
+
+    Assert-Check (
+        $v6Upgrade.Code -eq 0 -and
+        $v6Upgrade.Logs -match 'MIGRATION_COMPLETE' -and
+        $v6Upgrade.Logs -match 'to version "6 ' -and
+        $v6Upgrade.Logs -notmatch 'to version "(1|2|2\.1|3|4|5) ' -and
+        (Get-History) -eq $expectedHistory
+    ) 'Restricted migrator applies only V6 to the populated V5 fixture'
+
+    $v6After = (Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Database $schema `
+        -Sql $v5SnapshotSql
+    ).Output.Trim() -replace "`r", ''
+
+    Assert-Check (
+        $v5Before -ceq $v6After
+    ) 'V5 accounts, password hashes, sessions, attributes, activity, rate limits and prior migration rows are unchanged'
+
+    $newTablesEmpty = (Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Database $schema `
+        -Sql $emptyTcknSql
+    ).Output.Trim()
+
+    Assert-Check (
+        $newTablesEmpty -eq "0`t0"
+    ) 'V6 creates empty TCKN tables without inventing registrations'
+
+    $v6Grants = @"
+GRANT SELECT, INSERT, UPDATE, DELETE
+ ON $schema.patient_tckn TO 'pharmassist_app'@'%';
+
+GRANT SELECT, INSERT, UPDATE, DELETE
+ ON $schema.tckn_rate_limit TO 'pharmassist_app'@'%';
+"@
+
+    Invoke-Sql `
+        -User 'root' `
+        -Password $rootPassword `
+        -Socket `
+        -Sql $v6Grants | Out-Null
+
+    $v6Locked = Invoke-Sql `
+        -User 'pharmassist_migrator' `
+        -Password $migratorPassword `
+        -Sql 'SELECT 1' `
+        -AllowFailure
+
+    Assert-Check (
+        $v6Locked.Code -ne 0 -and
+        $v6Locked.Output -match 'ERROR 3118'
+    ) 'Migrator is locked again after direct V5-to-V6 migration'
+
+    $afterV6 = Start-Runtime `
+        'runtime-after-v6' `
+        'pharmassist_app' `
+        $appPassword `
+        -Publish
+
+    $afterV6Base = Wait-Healthy $afterV6
+
+    Assert-Check (
+        $null -ne $afterV6Base
+    ) 'Runtime starts healthy after direct V5-to-V6 migration'
+
+    # Verify that the existing authenticated session still works.
+
+    try {
+        $preservedAccount = Invoke-RestMethod `
+            "$afterV6Base/api/v1/auth/me" `
+            -Headers @{ 'X-Auth-Token' = $v5Token } `
+            -TimeoutSec 10
+    }
+    catch {
+        throw 'The preserved synthetic session is not usable.'
+    }
+
+    Assert-Check (
+        $preservedAccount.email -eq $v5Email -and
+        $preservedAccount.role -eq 'PATIENT' -and
+        $preservedAccount.tcknRegistered -eq $false
+    ) 'Existing authenticated session survives V5-to-V6 migration with unregistered TCKN status'
+
+    $results.Scrum130V5Upgrade = [ordered]@{
+        Status = 'PASSED'
+        PreviousMigration = '5'
+        AppliedMigration = '6'
+        V6Checksum = -605039843
+        PreviousRowsUnchanged = $true
+        ExistingSessionUsable = $true
+        NewTcknTablesEmpty = $true
+        CloudAccessed = $false
+    }
+
+    Write-Host 'DIRECT_V5_TO_V6_UPGRADE_VERIFIED'
 
     $results.L1.NoHttpDuringFailures = $true
     $results.L1.NegativeScenarios = $results.L1.Scenarios.Count
@@ -695,7 +1142,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
                     $isolationTests += [int]$suite.tests
                     $lateOverrideTests += @($suite.testcase | Where-Object { $_.name -like 'dynamicRegistrarsCannotChangeVerifiedSettingsDuringActualRefresh*' }).Count
                 }
-                if ($suite.name -match '(DatabaseMigrationTest|SchemaCompatibilityTest|MedicationTraceabilityServiceTest)$') { $realDatabaseTests += [int]$suite.tests }
+                if ($suite.name -match '(DatabaseMigrationTest|SchemaCompatibilityTest|MedicationTraceabilityServiceTest|TcknSchemaTest)$') { $realDatabaseTests += [int]$suite.tests }
             }
             $totals.AddedTests = $totals.Tests - $totals.PreviousBaseline
             # Copy only reports produced during this run, never a leftover directory on a failed build.

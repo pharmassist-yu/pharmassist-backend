@@ -93,7 +93,22 @@ class DatabaseMigrationTest {
 				"auth_session_activity", "auth_rate_limit");
 	}
 
-	private void assertMigrationSucceeded(String version) {
+	@Test
+        void patientTcknMigrationIsApplied() {
+                assertMigrationSucceeded("6");
+
+                List<String> tables = jdbcTemplate.queryForList("""
+                                SELECT table_name
+                                FROM information_schema.tables
+                                WHERE table_schema = DATABASE()
+                                  AND table_type = 'BASE TABLE'
+                                """, String.class);
+
+                assertThat(tables).contains(
+                                "patient_tckn", "tckn_rate_limit");
+        }
+
+        private void assertMigrationSucceeded(String version) {
 		assertThat(flyway.info().applied()).anySatisfy((MigrationInfo migration) -> {
 			assertThat(migration.getVersion()).isNotNull();
 			assertThat(migration.getVersion().getVersion()).isEqualTo(version);
