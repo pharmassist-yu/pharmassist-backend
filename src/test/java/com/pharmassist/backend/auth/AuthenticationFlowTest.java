@@ -1224,42 +1224,42 @@ class AuthenticationFlowTest {
 
         String base = "/api/v1/profile";
         mvc.perform(nativeJson(put(base + "/demographics"),
-                        "{"birthDate":"2000-02-29","sex":"FEMALE","pregnant":true,"breastfeeding":false}")
-                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, ""0""))
+                        "{\"birthDate\":\"2000-02-29\",\"sex\":\"FEMALE\",\"pregnant\":true,\"breastfeeding\":false}")
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
                 .andExpect(status().isOk());
         String dose = """
                 {"doseValue":0.125,"doseUnitId":%d,"frequencyType":"REGULAR","doseCount":1,
                  "intervalValue":2,"intervalUnit":"DAY"}
                 """.formatted(unit);
         var fixtures = List.of(
-                new ProfileEntryFixture("/conditions", "{"conditionId":" + conditionId + "}", "conditionId", conditionId),
+                new ProfileEntryFixture("/conditions", "{\"conditionId\":" + conditionId + "}", "conditionId", conditionId),
                 new ProfileEntryFixture("/allergies/active",
-                        "{"type":"ACTIVE","activeIngredientId":" + ingredient + "}", "activeIngredientId", ingredient),
+                        "{\"type\":\"ACTIVE\",\"activeIngredientId\":" + ingredient + "}", "activeIngredientId", ingredient),
                 new ProfileEntryFixture("/allergies/excipient",
-                        "{"type":"EXCIPIENT","excipientId":" + excipient + "}", "excipientId", excipient),
-                new ProfileEntryFixture("/medications", "{"medicationId":" + medication + "," + dose.substring(1),
+                        "{\"type\":\"EXCIPIENT\",\"excipientId\":" + excipient + "}", "excipientId", excipient),
+                new ProfileEntryFixture("/medications", "{\"medicationId\":" + medication + "," + dose.substring(1),
                         "medicationId", medication));
         var entries = new ArrayList<String>();
         for (var fixture : fixtures) {
             String path = base + fixture.path();
             var created = mvc.perform(nativeJson(post(path), fixture.body())
-                            .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, ""0""))
+                            .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
                     .andExpect(status().isCreated()).andReturn().getResponse();
             String id = com.jayway.jsonpath.JsonPath.read(created.getContentAsString(), "$.items[0].entryId");
             entries.add(id);
             mvc.perform(get(path).header(AuthTransport.TOKEN_HEADER, other))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
             mvc.perform(delete(path + "/" + id).header(AuthTransport.TOKEN_HEADER, other)
-                            .header(HttpHeaders.IF_MATCH, ""0"").header("X-Entry-Version", "1"))
+                            .header(HttpHeaders.IF_MATCH, "\"0\"").header("X-Entry-Version", "1"))
                     .andExpect(status().isPreconditionFailed());
         }
         String regimen = base + "/medications/" + entries.getLast();
         mvc.perform(nativeJson(put(regimen), dose.replace("0.125", "0.5"))
-                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, ""1"")
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"1\"")
                         .header("X-Entry-Version", "1"))
                 .andExpect(status().isOk());
         mvc.perform(nativeJson(put(regimen), dose.replace("0.125", "0.0001"))
-                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, ""2"")
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"2\"")
                         .header("X-Entry-Version", "2"))
                 .andExpect(status().isBadRequest());
         mvc.perform(post(AuthEndpoints.LOGOUT).header(AuthTransport.TOKEN_HEADER, owner))
@@ -1284,7 +1284,7 @@ class AuthenticationFlowTest {
             mvc.perform(get(path).header(AuthTransport.TOKEN_HEADER, reloaded))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.items[0]." + fixture.idField()).value(fixture.catalogId()));
             mvc.perform(delete(path + "/" + entries.get(i)).header(AuthTransport.TOKEN_HEADER, reloaded)
-                            .header(HttpHeaders.IF_MATCH, """ + revision + """).header("X-Entry-Version", revision))
+                            .header(HttpHeaders.IF_MATCH, "\"" + revision + "\"").header("X-Entry-Version", revision))
                     .andExpect(status().isOk());
         }
         mvc.perform(post(AuthEndpoints.LOGOUT).header(AuthTransport.TOKEN_HEADER, reloaded))
