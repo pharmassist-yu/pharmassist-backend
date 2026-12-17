@@ -20,6 +20,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.core.env.StandardEnvironment;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -258,7 +259,11 @@ assertThat(catalog().find(111, "2026-01", "tr")).isEmpty();
 
 	@Test
 	void beanRequiresBothCredentials() {
-		var context = new ApplicationContextRunner().withUserConfiguration(WhoIcdConfiguration.class);
+		// Hermetic: a developer shell or runner may hold real WHO credentials in its environment.
+		var context = new ApplicationContextRunner()
+				.withInitializer(app -> app.getEnvironment().getPropertySources()
+						.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME))
+				.withUserConfiguration(WhoIcdConfiguration.class);
 		context.run(app -> assertThat(app).doesNotHaveBean(ConditionCatalog.class));
 		context.withPropertyValues(WhoIcdConditionCatalog.CLIENT_ID + "=client")
 				.run(app -> assertThat(app).doesNotHaveBean(ConditionCatalog.class));

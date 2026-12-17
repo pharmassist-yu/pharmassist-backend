@@ -588,6 +588,11 @@ SELECT
     $dml = Invoke-Sql -User 'pharmassist_app' -Password $appPassword -Database $schema -Sql (
         "INSERT INTO connection_check (note) VALUES ('privsep-dml'); UPDATE connection_check SET note='privsep-dml-2' WHERE note='privsep-dml'; SELECT COUNT(*) FROM connection_check WHERE note='privsep-dml-2'; DELETE FROM connection_check WHERE note='privsep-dml-2'; SELECT COUNT(*) FROM connection_check WHERE note LIKE 'privsep%';")
     Assert-Check (($dml.Output.Trim() -replace "`r", '') -eq "1`n0") 'Runtime account can SELECT/INSERT/UPDATE/DELETE application data'
+    # SCRUM-133 V9: ActiveIngredientCatalog.contains() locks the parent row and reads the SELECT-only retirement table.
+    $retirementLookup = Invoke-Sql -User 'pharmassist_app' -Password $appPassword -Database $schema -Sql (
+        "START TRANSACTION; SELECT COUNT(*) FROM active_ingredient WHERE ingredient_id=0 FOR UPDATE; SELECT COUNT(*) FROM active_ingredient_retirement WHERE ingredient_id=0 FOR SHARE; SELECT COUNT(*) FROM active_ingredient ai LEFT JOIN active_ingredient_retirement r ON r.ingredient_id=ai.ingredient_id WHERE r.ingredient_id IS NULL AND ai.ingredient_id=0; ROLLBACK;") -AllowFailure
+    Assert-Check ($retirementLookup.Code -eq 0 -and ($retirementLookup.Output.Trim() -replace "`r", '') -eq "0`n0`n0") 'Runtime account runs the V9 retirement locking reads with SELECT-only retirement access'
+    Assert-Denied 'pharmassist_app' $appPassword 'INSERT INTO active_ingredient_retirement (ingredient_id, dataset_version_id) VALUES (1, 1)' '1142' 'Runtime account cannot record an ingredient retirement'
     Assert-Denied 'pharmassist_app' $appPassword 'CREATE TABLE privsep_probe (id INT PRIMARY KEY)' '1142' 'Runtime account cannot CREATE TABLE'
     Assert-Denied 'pharmassist_app' $appPassword 'ALTER TABLE connection_check ADD COLUMN privsep_probe INT' '1142' 'Runtime account cannot ALTER TABLE'
     Assert-Denied 'pharmassist_app' $appPassword 'CREATE INDEX privsep_probe ON connection_check (note)' '1142' 'Runtime account cannot CREATE INDEX'
@@ -1180,7 +1185,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
             HealthEndpointTest = 2
             MedicationTraceabilityServiceTest = 8
             SchemaCompatibilityTest = 29
-            EncryptedProfilePersistenceTest = 8
+            EncryptedProfilePersistenceTest = 11
             ExcipientImportIntegrationTest = 6
         }
         $dbSuites = [ordered]@{}

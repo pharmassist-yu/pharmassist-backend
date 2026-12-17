@@ -42,7 +42,7 @@
 
 - 20 üründen hazırlanan içe aktarma CSV'si, aracın salt doğrulama kipinde 99 yardımcı madde ve 171 KÜB referansı üretti. Hata sayısı 0. Araç iki reddedilmiş kaydı atladı. Veritabanı bağlantısı açılmadı.
 - PEDİFEN COLD&FLU'nun türü belirtilmeyen şeker beyanı inceleme dosyasında duruyor ve tekil yardımcı madde aktarımına alınmadı. LANSOR'da aynı KÜB ve kaynak metnine sahip iki titanyum dioksit satırı, aktarımda tek kaynak bağlantısına indirildi.
-- Gerçek aktarım öncesi, dosya dışında referans verilen 10 üst maddenin hedef katalogda ve 20 KÜB URL'sinin `source_document` tablosunda `SMPC_KUB` olarak birer kez bulunduğunu doğrulayın. Yerel örnek listesi 14 URL ile eşleşti. S17–S22 URL'lerinin ve üst maddelerin hedef veritabanındaki durumu henüz doğrulanmadı.
+- Gerçek aktarım öncesi, dosya dışında referans verilen 10 üst maddenin hedef katalogda ve 20 KÜB URL'sinin `source_document` tablosunda `SMPC_KUB` olarak birer kez bulunduğunu doğrulayın. İzole yerel MySQL 8.4.13'te bu koşullar sağlanıp aktarım tamamlandı (aşağıda "İzole MySQL 8.4.13 veri aktarımı"). Hedef ortamdaki durum doğrulanmadı.
 - Doğrulanan aktarım dosyasının SHA-256 özeti `9654855877ff522890388189f589fdd6b654b449fc9cd40d1b15051cefac97a5`.
 
 ## V9 etken madde emekliliği
@@ -54,3 +54,81 @@ Dağıtım sırasında runtime hesabına yeni tablo için yalnız SELECT verin. 
 V9 son doğrulamasında izole MySQL 8.4 ile 1.198 Maven testi ve 106 altyapı kontrolü geçti. AuthenticationFlowTest kapsamındaki tek senaryo, demografi ile hastalık, her iki alerji türü ve ilaç rejimini gerçek oturumlarda kaydetme, geri okuma, ikinci hesabın erişimini reddetme ve silmenin kalıcılığını kapsıyor. Hastalık seçimi bu senaryoda sentetik katalog bağdaştırıcısıyla yapıldı. Canlı WHO doğrulaması için yetkili test erişimi bekleniyor.
 
 EncryptedProfilePersistenceTest, emeklilik sonrası eski alerjinin okunmasını, yeni seçimin reddini ve geçmiş kaydın kaldırılmasını doğruladı. Sentetik şifreli profil satırı MySQL'e yedekten geri yazıldı, özgün anahtarla okundu ve yanlış anahtarla güvenli biçimde reddedildi. Dağıtım ortamındaki tam DB geri yükleme tatbikatı ayrıca yürütülür.
+
+## Bağımsız doğrulama (17 Aralık 2026)
+
+Taban commit `201ccfc`. Aşağıdaki sonuçlar bu commit ile commit'lenmemiş yerel değişiklikleri (yeni geri yükleme testi, V9 yetki kontrolleri, CI workflow'u) birlikte kapsar. Ortam: Windows 11, OpenJDK 21.0.11, Docker Engine 29.4.3, `mysql:8.4@sha256:32e5836c…` (8.4.13). Testler sentetik veriyle çalıştı. Paylaşılan, staging veya bulut veritabanına bağlanılmadı.
+
+### Kabul ölçütleri
+
+| Ölçüt | Durum | Test ve kanıt |
+| --- | --- | --- |
+| TCKN kayıtlı hasta kaydeder, düzenler, yeniden okur; sahiplik oturumdan gelir | VERIFIED | AuthenticationFlowTest (42), ProfileSecurityHttpTest; MySQL 8.4 koşusu |
+| Yaş doğum tarihinden, Europe/Istanbul günüyle; K11–K14 | VERIFIED | ProfileDomainTest, DemographicsInputTest, ProfileControllerHttpTest; ProfileDemographicsService ve DemographicsInput incelemesi |
+| Hastalık ekleme, düzenleme, silme; katalog kesintisi 503 | VERIFIED | WhoIcdConditionCatalogTest (13), ProfileCatalogUnavailableHttpTest (5) |
+| Canlı WHO ICD | VERIFIED (sentetik sorgu) | Canlı deneme 16/16: OAuth token, "astım" araması CA23, find() ile yeniden doğrulama, üst blok seçilemez, boş sonuç, 401 sonrası token yenileme, hatalı kimlik, erişilemeyen sunucu, 10 sn zaman aşımı, dört bozuk yanıt |
+| Etken ve yardımcı madde alerjileri, emekli etken madde | VERIFIED | EncryptedProfilePersistenceTest; altyapı kontrolü "Runtime account runs the V9 retirement locking reads"; MySQL 8.4.13'te emeklilik eklemesinin ana satır kilidini beklediği ayrıca sınandı |
+| Aynı ürüne birden çok rejim (K9), entryId ile güncelleme ve silme | VERIFIED | ProfileControllerHttpTest, EncryptedProfilePersistenceTest |
+| Geçersiz giriş kaydı bozmaz, ikinci hasta erişemez, sürüm kontrolleri | VERIFIED | ProfileSecurityHttpTest, ProfileControllerHttpTest, EncryptedProfilePersistenceTest |
+| NOT_RECORDED ve NONE_REPORTED ayrımı | VERIFIED | EncryptedProfilePersistenceTest.independentListsPreserveStatesAndItemVersions |
+| AES-256-GCM saklama; yanlış veya eksik anahtar güvenli hata | VERIFIED (yerel sentetik) | ProfileEncryptionServiceTest, EnvironmentProfileKeyProviderTest, EncryptedProfilePersistenceTest |
+| Yedekten geri yükleme (yerel, sentetik) | VERIFIED | EncryptedProfilePersistenceTest.restoresAFullSyntheticProfileWithoutLosingOwnershipOrVersions: üç profil tablosu yedeklenip geri yazılır; doğru anahtarla tüm profil aynen okunur; eksik anahtar UNAVAILABLE, yanlış anahtar reddedilir; başka hesaba taşınan satır CORRUPT; eski sürümle yazım CONFLICT |
+| Dağıtım ortamında yedekten geri yükleme | BLOCKED | Dağıtım ortamı erişimi yok |
+| 10 üst madde, 20 KÜB kaydı ve yardımcı madde aktarımı (izole yerel MySQL 8.4.13) | VERIFIED | "İzole MySQL 8.4.13 veri aktarımı": 99 madde, 171 bağlantı, tekrar koşusu 0 ekleme |
+| Hedef DB'de 10 üst madde ve 20 KÜB kaydı | BLOCKED | Hedef DB salt okunur erişimi yok |
+| Yardımcı madde veri seti ekip onayı | BİLDİRİLDİ, KAYIT BEKLİYOR | Paketteki 173 onay otomatik belge doğrulamasıdır. Farmasötik ve ekip onayının verildiği bildirildi; onaylayan, tarih ve kanıt [onay kaydına](scrum-133-dataset-approval.md) işlenmedi |
+| CI | GitHub sonucu PR'da | `.github/workflows/ci.yml` yerelde aynı fikstür ve komutlarla çalıştı; GitHub Actions koşusu PR #18 kontrollerinde görülür |
+
+### Komutlar ve sonuçlar (koşular ayrı sayılır)
+
+| Komut | Sonuç |
+| --- | --- |
+| `scripts/verify-profile-offline.ps1` (taban commit) | 48 sınıf, 1.060 test geçti; 0 başarısız, 0 hata, 0 atlanan |
+| `scripts/ci/mysql-test-fixture.sh start …` + `./mvnw -B -ntp clean verify` (CI yolu) | 1.199 test geçti; 0 başarısız, 0 hata, 0 atlanan |
+| Aynı CI yolu, WHO düzeltmesinden sonra (60 sınıf) | 1.199 test geçti; 0 başarısız, 0 hata, 0 atlanan. İlk koşuda `WhoIcdConditionCatalogTest.beanRequiresBothCredentials` kabuktaki gerçek WHO kimlik bilgisi değişkenlerini okuduğu için başarısızdı; test ortam değişkenlerinden yalıtıldı, assertion'lar aynı |
+| `scripts/verify-privilege-separation.ps1 -Image pharmassist-backend:scrum133-201ccfc` (Maven'sız) | 93 PASS, 0 FAIL; V1–V9 checksum'ları |
+| `javac -Xlint:all` (main + test) | 0 hata, 25 uyarı: serialVersionUID, kullanılmayan try kaynağı, testlerde unchecked/deprecation |
+| SpotBugs 4.9.8.2 (tek seferlik, Max/Medium) | 50 bulgu: 35 EI_EXPOSE_REP/REP2, 8 format satır sonu, 7 tekil. Profil kodundaki iki null bulgusu yanlış alarm (null gövde önce reddedilir; bozuk UUID bilinçli olarak CORRUPT) |
+| `scripts/verify-privilege-separation.ps1 -Image <yerel imaj> -RunMaven` | Maven clean verify 1.199 test geçti; 108/108 altyapı kontrolü geçti |
+| OpenAPI 3.1 (`openapi-spec-validator` 0.7.1) | 0 hata; 18 yol, 27 işlem controller ile aynı |
+| `git diff --check` | Temiz |
+
+Geçişler: boş şemada V1–V9; V1/V2'den ve dolu V5 fikstüründen V9'a yükseltme; mevcut hesap, parola özeti, oturum ve hız sınırı satırları değişmedi; Flyway checksum sabitlemeleri; kısıtlı migrator; runtime hesabının emeklilik tablosunda yalnız SELECT yetkisi ve yazamaması.
+
+### Yardımcı madde veri seti
+
+- `pharmassist-data` `origin/feature/SCRUM-133-catalog` (`c4f4c84`) akışıyla resmî PDF'lerden yeniden üretildi: 20 ürün, 40 belge, 175 aday (157 metin eşleşmesi, 18 kontrol). 40 belgenin SHA-256 özeti SCRUM-119 kayıtlarıyla eşleşti; 40 URL benzersiz ve titck.gov.tr alan adında.
+- Yeniden üretilen dosyada 175 aday PENDING_REVIEW durumundadır; backend dry-run'ı bunları satır numarasıyla reddetti, veritabanına bağlanmadı.
+- Daha sonra ekipten gelen veri paketi (`SHA256SUMS.txt` 32/32 eşleşti) incelenmiş CSV'yi (`9654855877ff…`) içerir. Paketten yeniden hesaplanan sayılar: 175 inceleme satırı (173 APPROVED, 2 REJECTED), 173 içe aktarma satırı, 99 benzersiz yardımcı madde, 171 bağlantı, 29 etken madde eşleştirmesi, 14 üst madde (4'ü dosyada, 10'u katalogda). 175 − 2 − 1 − 1 = 171. 40 belge URL'si ve SHA-256 özeti ürün JSON'ları ve resmî PDF'lerle eşleşti.
+- 173 onayın inceleyeni "Otomatik belge doğrulaması", kapsamı `DOCUMENT_VERIFICATION_ONLY`. Farmasötik ve ekip onayı [onay kaydında](scrum-133-dataset-approval.md) tutulur.
+- İnceleme paketi Git dışında tutulur (TİTCK metni içerir, yeniden dağıtım izni doğrulanmadı).
+
+### Yerel veri aktarımı
+
+- Kaynak: `pharmassist-data` commit `abc652d` (`feature/SCRUM-127-cloud-sample-import`). Commit veri dosyası içermez; SCRUM-119 örneklerini aktaran aracı içerir. Araç, yalnız yerelde tutulan 20 `samples/scrum-119/*.json` dosyasıyla çalıştırıldı; bu dosyalar `feature/SCRUM-133-catalog` dalındakilerle bayt bayt aynıdır.
+- Hedef: yerel Docker konteyneri `pharmassist-mysql`, `127.0.0.1:3307`, veritabanı `pharmassist` (MySQL 8.0.46). Araç `--remote` olmadan yalnız `127.0.0.1`'e bağlanır.
+- Önce tam yedek alındı. Dry-run 20/20 dosyayı doğruladı. Gerçek çalıştırma iki kez yapıldı: 19 örnek "already imported" (aynı medication_id), S01 "different file content" ile reddedildi (veritabanında S01'in düzeltme öncesi sürümü kayıtlı). Yeni satır yazılmadı; veri içeriği yedekle aynı. `dataset_version` AUTO_INCREMENT sayacı geri alınan denemeler nedeniyle 61'den 101'e ilerledi.
+- Sonrası: 21 ürün (20 `scrum-119`, 1 `scrum-111-test`), 18 etken madde, 30 ürün–etken madde, 42 kaynak (21 SMPC_KUB, 21 PIL_KT), 21 aktarım kaydı. Yetim FK, kaynaksız ürün, yinelenen etken madde adı ve yinelenen (dataset, sample) yok. S01 KÜB URL'si iki veri sürümünde birer kez bulunur.
+- Bu yerel veritabanının Flyway geçmişi güncel V4/V5 checksum'larıyla uyuşmaz ve V6–V9'u içermez; güncel uygulama bu veritabanında doğrulamadan geçmez. Şema değiştirilmedi.
+
+### İzole MySQL 8.4.13 veri aktarımı
+
+- Hedef: ayrı yerel konteyner, `127.0.0.1:3310`, şema `pharmassist_excipient_test_31e46798b66f1444`, yalnız TLS. Eski 8.0.46 veritabanına dokunulmadı. Migrator, ürün aktarımı ve yardımcı madde aktarımı için ayrı, en az yetkili hesaplar kullanıldı.
+- Flyway V1–V9 (V2.1 dahil 10 geçiş) projenin migrator'ıyla uygulandı; checksum'lar sabitlemelerle aynı.
+- Ürünler: dry-run 20/20; gerçek aktarım 20 ürün; ikinci koşu 20 "already imported", aynı kimlikler. Eski S01 (`3db1c7…`) aynı veri sürümüne "different file content" ile reddedildi; düzeltilmiş S01 (`d775f3…`) kayıtlı. Bölüm kapsamı 60 satır, ikinci koşuda değişmedi.
+- Üst maddeler: [onay kaydındaki](scrum-133-dataset-approval.md) 10 üst madde tek işlemde eklendi; ikinci koşu 0 ekleme. "Hard fat" için "Sert yağ" kaynakta yoktur, ekip tarafından tanımlanmıştır.
+- Yardımcı maddeler: CLI dry-run 99 madde, 171 kaynak, 2 ret, 0 hata. Gerçek aktarım tek işlemde 99 madde ve 171 kaynak ekledi; aynı komutun tekrarı 0 ekleme, 99 ve 171 mevcut.
+- Sonuç: 20 ürün, 18 etken madde, 29 ürün–etken madde, 40 kaynak belge (20 SMPC_KUB, 20 PIL_KT), 109 yardımcı madde (99 + 10 üst), 171 yardımcı madde–KÜB bağlantısı. Bağlantıların tamamı CSV'deki 171 onaylı satırla birebir eşleşti. Yetim FK, iki kademeli üst madde, yinelenen ad veya bağlantı, reddedilmiş kayıt yok; `CHECK TABLE` OK. Kullanıcı ve hasta profili tabloları boş.
+
+### Bilinen sınırlamalar
+
+- Zarf biçimi ve sağlayıcı arayüzü sürümlü anahtarları destekler (ProfileEncryptionServiceTest.rotationSupportsRestoreUntilTheRetiredVersionIsRevoked); üretimdeki EnvironmentProfileKeyProvider tek KEK taşır, rotasyon için sürümlü bir sağlayıcı gerekir.
+- WHO bağdaştırıcısı yalnız 401 sonrası bir kez token yeniler; istemci tarafı hız sınırı yoktur. Canlı denemede JWT biçiminde olmayan geçersiz bearer için WHO 500 döndürdü; bağdaştırıcı bu durumda güvenli biçimde hata verir.
+- Lint, biçim veya statik analiz eklentisi build'e bağlı değildir; javac lint ve SpotBugs elle çalıştırıldı. Kalıcı kapı eklenmesi ayrı iş olarak önerilir.
+
+### Yeniden üretme
+
+    powershell -NoProfile -File scripts/verify-profile-offline.ps1
+    bash scripts/ci/mysql-test-fixture.sh start <dizin> <env-dosyası>   # ardından env dosyasını yükleyip ./mvnw -B clean verify
+    bash scripts/ci/mysql-test-fixture.sh stop <dizin>
+    powershell -NoProfile -File scripts/verify-privilege-separation.ps1 -Image <imaj> -RunMaven

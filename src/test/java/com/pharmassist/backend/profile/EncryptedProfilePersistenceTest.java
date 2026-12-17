@@ -139,6 +139,79 @@ class EncryptedProfilePersistenceTest {
 		assertThat(restored.demographics()).isEqualTo(saved);
 	}
 
+	/** Synthetic backup of every profile table: key, ownership and version checks survive a restore. */
+	@Test
+	void restoresAFullSyntheticProfileWithoutLosingOwnershipOrVersions() {
+		String key = EnvironmentProfileKeyProviderTest.randomKey();
+		var writer = ProfileRepositoryTest.repository(jdbc, manager, ProfileEncryptionServiceTest.encryption(
+				EnvironmentProfileKeyProvider.fromEnvironment(key)), id -> id == first || id == second);
+		var personal = writer.saveDemographics(0, new Demographics(LocalDate.of(1990, 1, 31), "MALE", null, false));
+		var conditions = writer.add(0, new Condition(21));
+		var allergies = writer.add(0, new ActiveAllergy(22));
+		var medications = writer.add(0, new Medication(23, 3,
+				new Dosage(new BigDecimal("0.5"), 1, FrequencyType.AS_NEEDED, null, null, null)));
+		medications = writer.add(1, new Medication(23, 3,
+				new Dosage(BigDecimal.ONE, 1, FrequencyType.AS_NEEDED, null, null, null)));
+		var excipients = writer.declare(Kind.EXCIPIENT, 0, Status.NONE_REPORTED);
+
+		var profileBackup = jdbc.queryForList(
+				"SELECT account_id,row_version,sealed_payload FROM patient_health_profile WHERE account_id=?", first);
+		var stateBackup = jdbc.queryForList(
+				"SELECT account_id,list_kind,row_version,sealed_payload FROM patient_profile_list_state WHERE account_id=?", first);
+		var entryBackup = jdbc.queryForList(
+				"SELECT account_id,list_kind,entry_id,row_version,sealed_payload FROM patient_profile_entry WHERE account_id=?", first);
+		assertThat(stateBackup).hasSize(4);
+		assertThat(entryBackup).hasSize(4);
+
+		jdbc.update("DELETE FROM patient_profile_entry WHERE account_id=?", first);
+		jdbc.update("DELETE FROM patient_profile_list_state WHERE account_id=?", first);
+		jdbc.update("DELETE FROM patient_health_profile WHERE account_id=?", first);
+		assertThat(writer.list(Kind.MEDICATION).status()).isEqualTo(Status.NOT_RECORDED);
+		for (var row : profileBackup) {
+			jdbc.update("INSERT INTO patient_health_profile (account_id,row_version,sealed_payload) VALUES (?,?,?)",
+					row.get("account_id"), row.get("row_version"), row.get("sealed_payload"));
+		}
+		for (var row : stateBackup) {
+			jdbc.update("INSERT INTO patient_profile_list_state (account_id,list_kind,row_version,sealed_payload) VALUES (?,?,?,?)",
+					row.get("account_id"), row.get("list_kind"), row.get("row_version"), row.get("sealed_payload"));
+		}
+		for (var row : entryBackup) {
+			jdbc.update("INSERT INTO patient_profile_entry (account_id,list_kind,entry_id,row_version,sealed_payload) VALUES (?,?,?,?,?)",
+					row.get("account_id"), row.get("list_kind"), row.get("entry_id"), row.get("row_version"), row.get("sealed_payload"));
+		}
+
+		var restored = ProfileRepositoryTest.repository(jdbc, manager, ProfileEncryptionServiceTest.encryption(
+				EnvironmentProfileKeyProvider.fromEnvironment(key)), id -> id == first || id == second);
+		var whole = restored.healthProfile();
+		assertThat(whole.personal()).isEqualTo(personal);
+		assertThat(whole.conditions()).isEqualTo(conditions);
+		assertThat(whole.active()).isEqualTo(allergies);
+		assertThat(whole.medications()).isEqualTo(medications);
+		assertThat(whole.medications().entries()).hasSize(2);
+		assertThat(whole.excipient()).isEqualTo(excipients);
+
+		var missingKey = ProfileRepositoryTest.repository(jdbc, manager, ProfileEncryptionServiceTest.encryption(),
+				id -> id == first);
+		assertThatThrownBy(missingKey::healthProfile).hasMessage("UNAVAILABLE");
+		var wrongKey = ProfileRepositoryTest.repository(jdbc, manager, ProfileEncryptionServiceTest.encryption(
+				EnvironmentProfileKeyProvider.fromEnvironment(EnvironmentProfileKeyProviderTest.randomKey())), id -> id == first);
+		assertThatThrownBy(wrongKey::healthProfile).isInstanceOf(ProfileStorageException.class);
+
+		// A row restored under another account is bound to its owner and cannot be read there.
+		jdbc.update("INSERT INTO patient_health_profile (account_id,row_version,sealed_payload) VALUES (?,?,?)",
+				second, personal.version(), profileBackup.getFirst().get("sealed_payload"));
+		login(second, "ROLE_PATIENT");
+		assertThatThrownBy(restored::demographics).hasMessage("CORRUPT");
+		login(first, "ROLE_PATIENT");
+
+		// Version checks continue from the restored versions: stale writes change nothing.
+		var stale = new Medication(23, 3, new Dosage(new BigDecimal("2"), 1, FrequencyType.AS_NEEDED, null, null, null));
+		assertThatThrownBy(() -> restored.add(1, stale)).hasMessage("CONFLICT");
+		assertThatThrownBy(() -> restored.saveDemographics(0, personal.data())).isInstanceOf(ProfileStorageException.class);
+		assertThat(restored.healthProfile().medications()).isEqualTo(medications);
+		assertThat(restored.add(medications.version(), stale).entries()).hasSize(3);
+	}
+
 	@Test
 	void independentListsPreserveStatesAndItemVersions() {
 		for (Item item : List.of(new Condition(12), new ActiveAllergy(12), new ExcipientAllergy(12),
