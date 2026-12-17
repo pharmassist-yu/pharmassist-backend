@@ -1135,7 +1135,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
         Set-TestEnvironment 'PHARMASSIST_TEST_DB_SERVER_UUID' $serverUuid
         Set-TestEnvironment 'PHARMASSIST_TEST_DB_MANIFEST' $manifest
         Set-TestEnvironment 'PHARMASSIST_TEST_MYSQL_VERSION' '8.4'
-        Set-TestEnvironment 'SPRING_FLYWAY_ENABLED' $null
+        Set-TestEnvironment 'SPRING_FLYWAY_ENABLED' 'true'
         $mavenLog = Join-Path $EvidenceDirectory 'maven-clean-verify.log'
         $mavenStartedUtc = [DateTime]::UtcNow
         Push-Location $repository
