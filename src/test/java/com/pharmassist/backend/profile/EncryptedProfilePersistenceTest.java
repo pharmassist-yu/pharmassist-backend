@@ -176,13 +176,17 @@ class EncryptedProfilePersistenceTest {
 		var input = new java.util.HashMap<String, Object>(Map.of("medicationId", product, "doseUnitId", unit,
 				"doseValue", BigDecimal.ONE, "frequencyType", "REGULAR", "intervalUnit", "DAY",
 				"intervalValue", 1, "doseCount", 1));
-		var saved = service.add(0, input);
-		UUID id = saved.entries().getFirst().id();
+		UUID id = service.add(0, input).entries().getFirst().id();
+		var alternateInput = new java.util.HashMap<>(input);
+		alternateInput.put("doseValue", new BigDecimal("0.5"));
+		var saved = service.add(1, alternateInput);
+		UUID alternateId = saved.entries().stream().map(Entry::id)
+				.filter(entryId -> !entryId.equals(id)).findFirst().orElseThrow();
 		var invalidDose = new java.util.HashMap<>(input);
 		invalidDose.remove("medicationId");
 		long time = insert("INSERT INTO unit(code,dimension,factor_to_base) VALUES (?, 'TIME', 1)", "t" + token);
 		invalidDose.put("doseUnitId", time);
-		assertThatThrownBy(() -> service.update(1, id, 1, invalidDose)).hasMessage("INVALID_UNIT");
+		assertThatThrownBy(() -> service.update(2, id, 1, invalidDose)).hasMessage("INVALID_UNIT");
 		assertThat(repo.list(Kind.MEDICATION)).isEqualTo(saved);
 		jdbc.update("UPDATE medication_product SET validation_status='WITHDRAWN' WHERE medication_id=?", product);
 		assertThat(medications.product(product)).isEmpty();
@@ -193,13 +197,16 @@ class EncryptedProfilePersistenceTest {
 		assertThat(repo.list(Kind.MEDICATION)).isEqualTo(saved);
 		input.remove("medicationId");
 		input.put("doseCount", 2);
-		service.update(1, id, 1, input);
-		var item = (Medication) repo.list(Kind.MEDICATION).entries().getFirst().item();
+		service.update(2, id, 1, input);
+		var item = (Medication) repo.list(Kind.MEDICATION).entries().stream()
+				.filter(entry -> entry.id().equals(id)).findFirst().orElseThrow().item();
 		assertThat(item.productName()).isEqualTo("Synthetic-" + token);
 		assertThat(item.datasetVersionId()).isEqualTo(dataset);
 		assertThat(item.doseUnitCode()).isEqualTo("u" + token);
 		assertThat(item.dosage().doseCount()).isEqualTo(2);
-		repo.remove(Kind.MEDICATION, 2, id, 2);
+		repo.remove(Kind.MEDICATION, 3, id, 2);
+		assertThat(repo.list(Kind.MEDICATION).entries()).extracting(Entry::id).containsExactly(alternateId);
+		repo.remove(Kind.MEDICATION, 4, alternateId, 1);
 		assertThat(repo.list(Kind.MEDICATION).status()).isEqualTo(Status.NOT_RECORDED);
 	}
 
