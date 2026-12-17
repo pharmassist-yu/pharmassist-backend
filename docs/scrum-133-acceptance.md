@@ -28,3 +28,11 @@
 4. Azure'da Flyway geçmişini doğrulayın ve hedef şemada V7–V8'i yalnız migrator kullanıcısıyla uygulayın. Render runtime hesabı gerekli DML yetkileriyle çalışır. Şema ve profil şifreleme ayarları doğrulandıktan sonra değişmez imajı yayınlayın.
 5. İzole ortamda profil kaydetme, oturum yenileme, silme, ikinci hesap izolasyonu ve iki katalog seçimini sınayın. Uygulama hatasında bir önceki uyumlu imaja dönün ve yazıları durdurun. Şema geri dönüşü gerekiyorsa önceden doğrulanmış yedeği ayrı veritabanına geri yükleyip anahtar sürümlerini eşleştirin. Kesim sonrası yazıları koruma stratejisini onaylamadan trafiği geri taşımayın.
 
+
+## Yerel doğrulama sonucu
+
+- Birleşik Maven clean verify ve ayrıştırılmış MySQL 8.4, 1.196 test geçti. Hata, başarısızlık veya atlanan test yok. Docker doğrulaması 106 kontrolü geçti. V1–V8 ve ara V2.1 migration geçmişi, TLS, kısıtlı roller ve dolu V5 yükseltmesi sınandı.
+- AuthenticationFlowTest 42 test. Etken madde alerjisi gerçek oturumlarda ekleme, yabancı kayıt erişiminin reddi, yeniden girişte okuma, silme ve yeniden girişte silinmiş durum doğrulaması.
+- EncryptedProfilePersistenceTest 9 test. Aynı ürünün iki rejimi ayrı kaydedilir. Yabancı hesap okuyamaz ve bir rejim silindiğinde diğeri kalır. EnvironmentProfileKeyProviderTest 12 test. Sentetik zarf yedeklenen anahtarla geri okunur ve yanlış anahtar reddedilir.
+- ExcipientImportIntegrationTest 6 test ve WhoIcdConditionCatalogTest 13 test geçti. Canlı WHO ve onaylı yardımcı madde verisiyle işletim doğrulaması açık. Etken madde tablosunda emeklilik durumu için yayın alanı yok. Veri sahibi downstream etkilerini onayladıktan sonra bu durum şema ve seçilebilirlik kurallarına eklenmeli.
+- Veri deposu sample_import 15 test, 0 hata ve 0 atlama. Katalog kuyruğu 20 ürün ve 40 resmî referans içerir. S01 için iki belge çapraz kontrol edildi. Yeniden hesaplanmış resmî PDF özeti ve onaylı yardımcı madde yüklemesi sayısı 0.
