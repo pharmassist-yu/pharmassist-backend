@@ -141,10 +141,20 @@ public final class WhoIcdConditionCatalog implements ConditionCatalog {
 	public List<Option> search(String query) {
 		String path = "/icd/release/11/" + RELEASE + "/mms/search?q=" + URLEncoder.encode(query, StandardCharsets.UTF_8)
 				+ "&flatResults=true&highlightingEnabled=false&useFlexisearch=false";
-		JsonNode result = body(get(path));
+		HttpResponse<String> response = get(path);
+		if (response.statusCode() != 200) {
+			throw new IllegalStateException("ICD search failed");
+		}
+		JsonNode result = body(response);
 		if (result.path("error").asBoolean(false)) throw new IllegalStateException("ICD search failed");
+
+		JsonNode destinations = result.get("destinationEntities");
+		if (destinations == null || !destinations.isArray()) {
+			throw new IllegalStateException("Invalid ICD search response");
+		}
+
 		var options = new ArrayList<Option>();
-		for (JsonNode row : result.path("destinationEntities")) {
+		for (JsonNode row : destinations) {
 			var id = entityUri.matcher(String.valueOf(text(row, "id")));
 			String code = text(row, "theCode");
 			String title = text(row, "title");

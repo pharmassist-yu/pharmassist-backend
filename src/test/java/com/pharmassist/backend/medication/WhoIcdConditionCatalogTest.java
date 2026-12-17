@@ -200,6 +200,50 @@ class WhoIcdConditionCatalogTest {
 		assertThatThrownBy(() -> catalog.search("ağrı")).isInstanceOf(IllegalStateException.class);
 	}
 
+@Test
+void searchAcceptsAValidEmptyResult() {
+search = "{\"error\":false,\"destinationEntities\":[]}";
+assertThat(catalog().search("synthetic")).isEmpty();
+}
+
+@Test
+void searchRejectsMissingDestinationEntities() {
+search = "{\"error\":false}";
+assertThatThrownBy(() -> catalog().search("synthetic"))
+.isInstanceOf(IllegalStateException.class);
+}
+
+@Test
+void searchRejectsNullDestinationEntities() {
+search = "{\"error\":false,\"destinationEntities\":null}";
+assertThatThrownBy(() -> catalog().search("synthetic"))
+.isInstanceOf(IllegalStateException.class);
+}
+
+@Test
+void searchRejectsNonArrayDestinationEntities() {
+var catalog = catalog();
+for (String value : List.of("{}", "\"unexpected\"", "123", "true")) {
+search = "{\"error\":false,\"destinationEntities\":" + value + "}";
+assertThatThrownBy(() -> catalog.search("synthetic"))
+.as("Invalid destinationEntities: %s", value)
+.isInstanceOf(IllegalStateException.class);
+}
+}
+
+@Test
+void searchTreatsHttp404AsUpstreamFailure() {
+forcedStatus = 404;
+assertThatThrownBy(() -> catalog().search("synthetic"))
+.isInstanceOf(IllegalStateException.class);
+}
+
+@Test
+void lookupStillTreatsHttp404AsMissingCondition() {
+forcedStatus = 404;
+assertThat(catalog().find(111, "2026-01", "tr")).isEmpty();
+}
+
 	@Test
 	void rejectedCredentialsAndUntrustedEndpointsFailClosed() {
 		var wrong = new WhoIcdConditionCatalog(HttpClient.newHttpClient(), base().resolve("/connect/token"), base(),
