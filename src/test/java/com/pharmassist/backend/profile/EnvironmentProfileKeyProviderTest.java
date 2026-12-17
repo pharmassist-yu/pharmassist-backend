@@ -3,6 +3,8 @@ package com.pharmassist.backend.profile;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -11,6 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -87,12 +90,18 @@ class EnvironmentProfileKeyProviderTest {
 	}
 
 	@Test
-	void realProviderSealsAndOpensProfileEnvelopes() {
+	void restoresASyntheticEnvelopeWithTheBackedUpKey(@TempDir Path backup) throws Exception {
 		var encryption = ProfileEncryptionServiceTest.encryption(EnvironmentProfileKeyProvider.fromEnvironment(kek));
 		var binding = new ProfileEncryptionService.Binding(7, "personal", UUID.randomUUID(), 1);
 		byte[] sealed = encryption.seal(binding, Map.of("sex", "FEMALE"));
 		assertThat(new String(sealed, java.nio.charset.StandardCharsets.ISO_8859_1)).doesNotContain("FEMALE");
-		assertThat(encryption.open(binding, sealed, Map.class)).containsEntry("sex", "FEMALE");
+		// These files only contain ephemeral fixture data. Production keys are backed up separately.
+		Path envelopeBackup = Files.write(backup.resolve("profile.enc"), sealed);
+		Path keyBackup = Files.writeString(backup.resolve("synthetic-key"), kek);
+		var restored = ProfileEncryptionServiceTest.encryption(
+				EnvironmentProfileKeyProvider.fromEnvironment(Files.readString(keyBackup)));
+		assertThat(restored.open(binding, Files.readAllBytes(envelopeBackup), Map.class))
+				.containsEntry("sex", "FEMALE");
 		var other = ProfileEncryptionServiceTest.encryption(EnvironmentProfileKeyProvider.fromEnvironment(randomKey()));
 		assertThatThrownBy(() -> other.open(binding, sealed, Map.class)).isInstanceOf(ProfileStorageException.class);
 	}
