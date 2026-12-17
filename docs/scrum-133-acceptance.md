@@ -31,11 +31,19 @@
 
 ## Yerel doğrulama sonucu
 
+- Kabul dalındaki son test düzeltmesiyle çevrimdışı paket yeniden çalıştırıldı. 48 test sınıfında 1.060 test geçti. Hata, başarısızlık ve atlama yok.
 - Birleşik Maven clean verify ve ayrıştırılmış MySQL 8.4, 1.196 test geçti. Hata, başarısızlık veya atlanan test yok. Docker doğrulaması 106 kontrolü geçti. V1–V8 ve ara V2.1 migration geçmişi, TLS, kısıtlı roller ve dolu V5 yükseltmesi sınandı.
 - AuthenticationFlowTest 42 test. Etken madde alerjisi gerçek oturumlarda ekleme, yabancı kayıt erişiminin reddi, yeniden girişte okuma, silme ve yeniden girişte silinmiş durum doğrulaması.
 - EncryptedProfilePersistenceTest 9 test. Aynı ürünün iki rejimi ayrı kaydedilir. Yabancı hesap okuyamaz ve bir rejim silindiğinde diğeri kalır. EnvironmentProfileKeyProviderTest 12 test. Sentetik zarf yedeklenen anahtarla geri okunur ve yanlış anahtar reddedilir.
 - ExcipientImportIntegrationTest 6 test ve WhoIcdConditionCatalogTest 13 test geçti. Canlı WHO ve onaylı yardımcı madde verisiyle işletim doğrulaması açık. Bu koşu V8 tabanını doğruladı. Etken madde emekliliği sonraki V9 değişikliğidir.
-- Veri deposu sample_import 15 test, 0 hata ve 0 atlama. Katalog kuyruğu 20 ürün ve 40 resmî referans içerir. S01, S02, S03, S07 ve S08 için on belge çapraz kontrol edildi. S07 belgeleri TİTCK www adresinden açıldı. Dosya özetleri ve bağımsız onay bekliyor. Yeniden hesaplanmış resmî PDF özeti ve onaylı yardımcı madde yüklemesi sayısı 0.
+- Veri deposu `sample_import` paketinde 15 test geçti. 20 ürüne ait 40 resmî TİTCK KÜB/KT dosyasının özetleri yeniden hesaplandı ve kaynak kayıtlarıyla eşleştirildi. Belge incelemesinde 175 satırın 173'ü belge kapsamıyla sınırlı onay aldı, 2'si reddedildi. Bağımsız ekip incelemesi ve hedef ortamda aktarım doğrulaması açık.
+
+## Yardımcı madde içe aktarma denemesi
+
+- 20 üründen hazırlanan içe aktarma CSV'si, aracın salt doğrulama kipinde 99 yardımcı madde ve 171 KÜB referansı üretti. Hata sayısı 0. Araç iki reddedilmiş kaydı atladı. Veritabanı bağlantısı açılmadı.
+- PEDİFEN COLD&FLU'nun türü belirtilmeyen şeker beyanı inceleme dosyasında duruyor ve tekil yardımcı madde aktarımına alınmadı. LANSOR'da aynı KÜB ve kaynak metnine sahip iki titanyum dioksit satırı, aktarımda tek kaynak bağlantısına indirildi.
+- Gerçek aktarım öncesi, dosya dışında referans verilen 10 üst maddenin hedef katalogda ve 20 KÜB URL'sinin `source_document` tablosunda `SMPC_KUB` olarak birer kez bulunduğunu doğrulayın. Yerel örnek listesi 14 URL ile eşleşti. S17–S22 URL'lerinin ve üst maddelerin hedef veritabanındaki durumu henüz doğrulanmadı.
+- Doğrulanan aktarım dosyasının SHA-256 özeti `9654855877ff522890388189f589fdd6b654b449fc9cd40d1b15051cefac97a5`.
 
 ## V9 etken madde emekliliği
 
