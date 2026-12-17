@@ -30,7 +30,8 @@ info:
     When editing, compare the saved doseUnitCode with the unit catalog. If the same ID now
     denotes a different code, PUT returns 400 INVALID_CATALOG_REFERENCE for doseUnitId.
     Keep the saved snapshot visible and request an explicit valid unit selection.
-    K9 currently allows one entry per medicationId. Product and unit names are stored snapshots.
+    Multiple regimens may reference one medicationId. Each regimen is addressed by entryId.
+    Product and unit names are stored snapshots.
     The unit catalog excludes TIME. Technical limits do not constitute clinical recommendations.
     Final deletion returns NOT_RECORDED. Only an explicit declaration sets NONE_REPORTED.
     ACTIVE and EXCIPIENT are separate lists. No data source is inferred for missing catalogs.

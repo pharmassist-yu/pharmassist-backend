@@ -65,10 +65,4 @@ class ProfileMedicationService {
 				.orElseThrow(() -> new ProfileStorageException(INVALID_UNIT));
 	}
 
-	/** Temporary K9 policy for writes only. Existing records remain readable and removable. */
-	static void checkRegimen(List<Entry> remaining, Medication candidate) {
-		if (remaining.stream().anyMatch(e -> e.item().catalogId() == candidate.catalogId())) {
-			throw new ProfileStorageException(DUPLICATE);
-		}
-	}
 }

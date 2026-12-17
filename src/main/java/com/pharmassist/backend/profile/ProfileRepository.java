@@ -138,7 +138,6 @@ class ProfileRepository {
 						|| before.datasetVersionId() != medication.datasetVersionId())) {
 					throw new ProfileStorageException(INVALID_STATE);
 				}
-				ProfileMedicationService.checkRegimen(entries, medication);
 			}
 			// Resolve after authorization and both stale-write checks. Never trust caller-supplied
 			// coding metadata, and don't require a current publication to delete a historical item.

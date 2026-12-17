@@ -178,7 +178,6 @@ class EncryptedProfilePersistenceTest {
 				"intervalValue", 1, "doseCount", 1));
 		var saved = service.add(0, input);
 		UUID id = saved.entries().getFirst().id();
-		assertThatThrownBy(() -> service.add(1, input)).hasMessage("DUPLICATE");
 		var invalidDose = new java.util.HashMap<>(input);
 		invalidDose.remove("medicationId");
 		long time = insert("INSERT INTO unit(code,dimension,factor_to_base) VALUES (?, 'TIME', 1)", "t" + token);

@@ -273,10 +273,15 @@ class ProfileControllerHttpTest {
 	}
 
 	@Test
-	void rejectsSecondRegimenAndStaleVersionsWithoutWriting() throws Exception {
+	void acceptsAnotherRegimenForTheSameProduct() throws Exception {
 		seedMedication();
-		mvc.perform(write(post(MEDS), 5, ADD)).andExpect(status().isConflict())
-				.andExpect(jsonPath("$.code").value("DUPLICATE_PROFILE_ENTRY"));
+		mvc.perform(write(post(MEDS), 5, ADD)).andExpect(status().isCreated())
+				.andExpect(jsonPath("$.items.length()").value(2));
+	}
+
+	@Test
+	void rejectsConflictingDeclarationAndStaleVersionsWithoutWriting() throws Exception {
+		seedMedication();
 		mvc.perform(write(put(MEDS + "/status"), 5, "{\"status\":\"NONE_REPORTED\"}")).andExpect(status().isConflict());
 		mvc.perform(write(put(MEDS + "/" + entry), 4, DOSE).header("X-Entry-Version", "3"))
 				.andExpect(status().isPreconditionFailed());
