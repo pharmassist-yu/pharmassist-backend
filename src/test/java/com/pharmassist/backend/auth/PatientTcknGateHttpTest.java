@@ -167,7 +167,7 @@ class PatientTcknGateHttpTest {
         when(repository.isRegistered(ACCOUNT_ID))
                 .thenReturn(true);
 
-        mvc.perform(get(PROFILE)
+        mvc.perform(get(PROFILE + "/unmapped")
                 .session(session("PATIENT")))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code")

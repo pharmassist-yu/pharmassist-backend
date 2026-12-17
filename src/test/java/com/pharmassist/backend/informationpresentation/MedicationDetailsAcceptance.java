@@ -296,7 +296,7 @@ class MedicationDetailsAcceptance {
     void absentAndMalformedIdsReturnTheDocumentedErrors() throws Exception {
         long next = jdbc.queryForObject("SELECT COALESCE(MAX(medication_id), 0) + 1000 FROM medication_product", Long.class);
         notFound(next);
-        for (String bad : List.of("abc", "0", "-1", "1.5", "01", "1e3", "9".repeat(19), "%20")) {
+        for (String bad : List.of("abc", "0", "-1", "1.5", "01", "1e3", "9".repeat(19), " ")) {
             mvc.perform(get("/api/medications/{id}", bad))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("INVALID_MEDICATION_ID"))

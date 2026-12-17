@@ -37,11 +37,14 @@ final class PatientTcknGate extends OncePerRequestFilter {
 
     private static final RequestMatcher PROFILE =
             new OrRequestMatcher(
-                    pathPattern("/api/v1/profile"),
-                    pathPattern("/api/v1/profile/**"));
+                    pathPattern(ProfileEndpoints.BASE),
+                    pathPattern(ProfileEndpoints.ALL));
 
-    private static final RequestMatcher REGISTRATION =
-            pathPattern(AuthEndpoints.TCKN);
+    private static final String VERIFIED_OWNER = PatientTcknGate.class.getName() + ".owner";
+
+    static boolean verified(HttpServletRequest request, long owner) {
+        return Long.valueOf(owner).equals(request.getAttribute(VERIFIED_OWNER));
+    }
 
     private final TcknRepository repository;
 
@@ -60,7 +63,7 @@ final class PatientTcknGate extends OncePerRequestFilter {
 
         return "OPTIONS".equals(request.getMethod())
                 || !PROFILE.matches(request)
-                || REGISTRATION.matches(request);
+                || ProfileEndpoints.isRegistration(request);
     }
 
     @Override
@@ -120,6 +123,11 @@ final class PatientTcknGate extends OncePerRequestFilter {
         // Registration is a necessary condition, not a grant
         // of access. Continue to endpoint authorization.
 
-        chain.doFilter(request, response);
+        request.setAttribute(VERIFIED_OWNER, account.accountId());
+        try {
+            chain.doFilter(request, response);
+        } finally {
+            request.removeAttribute(VERIFIED_OWNER);
+        }
     }
 }

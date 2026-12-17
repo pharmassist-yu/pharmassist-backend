@@ -54,6 +54,17 @@ class SecurityConfiguration {
 						.requestMatchers(HttpMethod.GET, AuthEndpoints.ME).hasAnyRole(ROLES)
 						.requestMatchers(HttpMethod.POST, AuthEndpoints.LOGOUT, AuthEndpoints.ACTIVITY).hasAnyRole(ROLES)
 						.requestMatchers(HttpMethod.PUT, AuthEndpoints.TCKN).hasRole("PATIENT")
+						.requestMatchers(AuthEndpoints.TCKN).denyAll()
+						.requestMatchers(HttpMethod.GET, ProfileEndpoints.readPaths()).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.HEAD, ProfileEndpoints.readPaths()).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.POST, ProfileEndpoints.lists()).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.PUT, ProfileEndpoints.BASE + "/demographics").hasRole("PATIENT")
+						.requestMatchers(HttpMethod.PUT, ProfileEndpoints.listPaths("/status")).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.PUT, ProfileEndpoints.listPaths("/{entryId}")).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.DELETE, ProfileEndpoints.listPaths("/{entryId}")).hasRole("PATIENT")
+						// Let MVC return 405 only on known profile paths. The entry segment also matches /status.
+						.requestMatchers(HttpMethod.PATCH, ProfileEndpoints.readPaths()).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.PATCH, ProfileEndpoints.listPaths("/{entryId}")).hasRole("PATIENT")
 						.anyRequest().denyAll());
 		return http.build();
 	}
