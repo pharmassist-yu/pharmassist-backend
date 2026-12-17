@@ -1171,6 +1171,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON 
             MedicationTraceabilityServiceTest = 8
             SchemaCompatibilityTest = 29
             EncryptedProfilePersistenceTest = 8
+            ExcipientImportIntegrationTest = 6
         }
         $dbSuites = [ordered]@{}
         $isolationTests = 0
