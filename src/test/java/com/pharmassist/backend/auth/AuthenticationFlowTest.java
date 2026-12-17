@@ -1,6 +1,7 @@
 package com.pharmassist.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -69,6 +70,7 @@ class AuthenticationFlowTest {
 	AuthRateLimitRepository rateLimits;
 
 	private final List<String> emails = new ArrayList<>();
+	private final List<String> syntheticIngredients = new ArrayList<>();
 	private String ip;
 
 	@BeforeEach
@@ -101,6 +103,9 @@ class AuthenticationFlowTest {
                     WHERE u.email = ?
                     """, email);
             jdbc.update("DELETE FROM user_account WHERE email = ?", email);
+		}
+		for (String ingredient : syntheticIngredients) {
+			jdbc.update("DELETE FROM active_ingredient WHERE standard_name=?", ingredient);
 		}
 		jdbc.update("DELETE FROM spring_session WHERE principal_name IS NULL");
 		jdbc.update("DELETE FROM auth_rate_limit");
@@ -1105,6 +1110,20 @@ class AuthenticationFlowTest {
                 .isZero();
         mvc.perform(nativeTckn(owner, FIRST_TCKN)).andExpect(status().isOk());
         mvc.perform(nativeTckn(other, SECOND_TCKN)).andExpect(status().isOk());
+        String ingredient = "scrum133-" + UUID.randomUUID();
+        syntheticIngredients.add(ingredient);
+        jdbc.update("INSERT INTO active_ingredient(standard_name,name_tr) VALUES (?,?)", ingredient, ingredient);
+        long ingredientId = jdbc.queryForObject(
+                "SELECT ingredient_id FROM active_ingredient WHERE standard_name=?", Long.class, ingredient);
+        String active = profile + "/allergies/active";
+        String allergyBody = "{\"type\":\"ACTIVE\",\"activeIngredientId\":" + ingredientId + "}";
+        var added = mvc.perform(nativeJson(post(active), allergyBody)
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String allergyId = com.jayway.jsonpath.JsonPath.read(added.getContentAsString(), "$.items[0].entryId");
+        mvc.perform(delete(active + "/" + allergyId).header(AuthTransport.TOKEN_HEADER, other)
+                        .header(HttpHeaders.IF_MATCH, "\"0\"").header("X-Entry-Version", "1"))
+                .andExpect(status().isPreconditionFailed());
         mvc.perform(nativeJson(put(profile + "/conditions/status"), "{\"status\":\"NONE_REPORTED\"}")
                         .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("NONE_REPORTED"));
@@ -1123,7 +1142,8 @@ class AuthenticationFlowTest {
                 .andExpect(status().isPreconditionFailed());
         mvc.perform(post(AuthEndpoints.LOGOUT).header(AuthTransport.TOKEN_HEADER, owner))
                 .andExpect(status().isNoContent());
-        mvc.perform(get(profile).header(AuthTransport.TOKEN_HEADER, nativeLogin(email)))
+        String reloggedOwner = nativeLogin(email);
+        mvc.perform(get(profile).header(AuthTransport.TOKEN_HEADER, reloggedOwner))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.demographics.version").value(1))
                 .andExpect(jsonPath("$.conditions.status").value("NONE_REPORTED"))
                 .andExpect(jsonPath("$.conditions.version").value(1))
@@ -1132,6 +1152,16 @@ class AuthenticationFlowTest {
                 .andExpect(jsonPath("$.demographics.sex").value("FEMALE"))
                 .andExpect(jsonPath("$.demographics.pregnant").value(false))
                 .andExpect(jsonPath("$.demographics.breastfeeding").isEmpty());
+        mvc.perform(get(active).header(AuthTransport.TOKEN_HEADER, reloggedOwner))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].activeIngredientId").value(ingredientId));
+        mvc.perform(delete(active + "/" + allergyId).header(AuthTransport.TOKEN_HEADER, reloggedOwner)
+                        .header(HttpHeaders.IF_MATCH, "\"1\"").header("X-Entry-Version", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(post(AuthEndpoints.LOGOUT).header(AuthTransport.TOKEN_HEADER, reloggedOwner))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(active).header(AuthTransport.TOKEN_HEADER, nativeLogin(email)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("NOT_RECORDED"))
+                .andExpect(jsonPath("$.items").isEmpty());
         mvc.perform(nativeJson(put(personal), body.replace("FEMALE", "OTHER")).header(AuthTransport.TOKEN_HEADER, other)
                         .header(HttpHeaders.IF_MATCH, "\"0\""))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("sex"));
