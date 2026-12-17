@@ -42,7 +42,7 @@ class SchemaCompatibilityTest {
 			"sample_medication_import", "medication_section_coverage", "validation_record",
 			"user_account", "spring_session", "spring_session_attributes", "auth_session_activity", "auth_rate_limit",
 			"patient_tckn", "tckn_rate_limit", "patient_health_profile", "patient_profile_list_state", "patient_profile_entry",
-			"excipient", "excipient_source");
+			"excipient", "excipient_source", "active_ingredient_retirement");
 
 	@Autowired
 	private DataSource dataSource;
@@ -96,7 +96,7 @@ class SchemaCompatibilityTest {
 			assertThat(migration.getVersion().getVersion()).isEqualTo("2");
 			assertThat(migration.getChecksum()).isNotNull();
 		});
-		for (String version : List.of("2.1", "3", "4", "5", "6", "7", "8")) {
+		for (String version : List.of("2.1", "3", "4", "5", "6", "7", "8", "9")) {
 			assertThat(flyway.info().applied()).anySatisfy(migration -> {
 				assertThat(migration.getVersion().getVersion()).isEqualTo(version);
 				assertThat(migration.getChecksum()).isNotNull();
@@ -108,10 +108,10 @@ class SchemaCompatibilityTest {
 	@Test
 	void encryptedProfileRetainsAccountOwnershipAndAppliedMigrationOrder() {
 		var versions = jdbc.queryForList("""
-				SELECT version FROM flyway_schema_history WHERE success=1 AND version IN ('1','2','2.1','3','4','5','6','7','8')
+				SELECT version FROM flyway_schema_history WHERE success=1 AND version IN ('1','2','2.1','3','4','5','6','7','8','9')
 				ORDER BY installed_rank
 				""", String.class);
-		assertThat(versions).containsExactly("1", "2", "2.1", "3", "4", "5", "6", "7", "8");
+		assertThat(versions).containsExactly("1", "2", "2.1", "3", "4", "5", "6", "7", "8", "9");
 		assertThat(jdbc.queryForList("""
 				SELECT CONCAT(table_name, '.', column_name, '->', referenced_table_name, '.', referenced_column_name)
 				FROM information_schema.key_column_usage

@@ -30,6 +30,7 @@ info:
     When editing, compare the saved doseUnitCode with the unit catalog. If the same ID now
     denotes a different code, PUT returns 400 INVALID_CATALOG_REFERENCE for doseUnitId.
     Keep the saved snapshot visible and request an explicit valid unit selection.
+    Retired ingredients stay in existing allergy entries and cannot be selected for new writes.
     Multiple regimens may reference one medicationId. Each regimen is addressed by entryId.
     Product and unit names are stored snapshots.
     The unit catalog excludes TIME. Technical limits do not constitute clinical recommendations.

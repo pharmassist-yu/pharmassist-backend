@@ -79,6 +79,15 @@ class EncryptedProfilePersistenceTest {
 		assertThat(service.list(Kind.EXCIPIENT).status()).isEqualTo(Status.NOT_RECORDED);
 		service.update(Kind.ACTIVE, 1, id, 1, Map.of("type", "ACTIVE", "activeIngredientId", b));
 		assertThat(service.list(Kind.ACTIVE).entries()).containsExactly(new Entry(id, 2, new ActiveAllergy(b)));
+		long retirementDataset = insert("INSERT INTO dataset_version(version_label) VALUES (?)",
+				"retire-" + UUID.randomUUID().toString().substring(0, 8));
+		jdbc.update("INSERT INTO active_ingredient_retirement (ingredient_id,dataset_version_id) VALUES (?,?)",
+				b, retirementDataset);
+		assertThat(new ActiveIngredientCatalog(jdbc).list()).extracting(ActiveIngredientCatalog.Ingredient::activeIngredientId)
+				.contains(a).doesNotContain(b);
+		assertThatThrownBy(() -> service.add(Kind.ACTIVE, 2, Map.of("type", "ACTIVE", "activeIngredientId", b)))
+				.hasMessage("INVALID_REFERENCE");
+		assertThat(service.list(Kind.ACTIVE).entries()).containsExactly(new Entry(id, 2, new ActiveAllergy(b)));
 		service.delete(Kind.ACTIVE, 2, id, 2);
 		assertThat(service.list(Kind.ACTIVE).status()).isEqualTo(Status.NOT_RECORDED);
 		assertThatThrownBy(() -> service.add(Kind.ACTIVE, 3, Map.of("ingredientId", Long.MAX_VALUE)))
@@ -107,6 +116,27 @@ class EncryptedProfilePersistenceTest {
 		repo.saveDemographics(1, new Demographics(null, null, null, false));
 		assertThatThrownBy(() -> repo.saveDemographics(1, data)).hasMessage("CONFLICT");
 		assertThat(repo.demographics().data().birthDate()).isNull();
+	}
+
+	@Test
+	void restoresABackedUpProfileRowWithTheOriginalKey() {
+		String key = EnvironmentProfileKeyProviderTest.randomKey();
+		var writer = ProfileRepositoryTest.repository(jdbc, manager, ProfileEncryptionServiceTest.encryption(
+				EnvironmentProfileKeyProvider.fromEnvironment(key)), id -> id == first);
+		var saved = writer.saveDemographics(0, new Demographics(LocalDate.of(1992, 2, 29), "FEMALE", false, true));
+		byte[] backup = jdbc.queryForObject("SELECT sealed_payload FROM patient_health_profile WHERE account_id=?",
+				byte[].class, first);
+		jdbc.update("DELETE FROM patient_health_profile WHERE account_id=?", first);
+		assertThat(writer.demographics().version()).isZero();
+		jdbc.update("INSERT INTO patient_health_profile (account_id,row_version,sealed_payload) VALUES (?,?,?)",
+				first, saved.version(), backup);
+		var restored = ProfileRepositoryTest.repository(jdbc, manager, ProfileEncryptionServiceTest.encryption(
+				EnvironmentProfileKeyProvider.fromEnvironment(key)), id -> id == first);
+		assertThat(restored.demographics()).isEqualTo(saved);
+		var wrongKey = ProfileRepositoryTest.repository(jdbc, manager, ProfileEncryptionServiceTest.encryption(
+				EnvironmentProfileKeyProvider.fromEnvironment(EnvironmentProfileKeyProviderTest.randomKey())), id -> id == first);
+		assertThatThrownBy(wrongKey::demographics).isInstanceOf(ProfileStorageException.class);
+		assertThat(restored.demographics()).isEqualTo(saved);
 	}
 
 	@Test
