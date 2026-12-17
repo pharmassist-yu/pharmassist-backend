@@ -1,10 +1,10 @@
 # SCRUM-133 kabul ve dağıtım
 
-[Jira kabul ölçütleri](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-133) ve PharmAssist Statement of Work S6-07.
+[Jira kabul ölçütleri](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-133) ve Sprint 6 S6-07 planı. SoW sınırlamalarında seçili ilaç alt kümesi öngörülür. SCRUM-119 20 ürünlük doğrulama kapsamıdır.
 
 | Jira kabul ölçütü | SoW | Uygulama ve API/DB kanıtı | Test kanıtı ve kalan iş |
 | --- | --- | --- | --- |
-| TCKN kayıtlı hasta alanları kaydedebilir, düzenleyebilir ve okuyabilir | FR-1.12, FR-1.8 | ProfileAccessFilter, ProfileAccount, ProfileRepository, GET /api/v1/profile, V7 | ProfileSecurityHttpTest, EncryptedProfilePersistenceTest. Gerçek HTTP oturum akışı ayrıca doğrulanmalı. |
+| TCKN kayıtlı hasta alanları kaydedebilir, düzenleyebilir ve okuyabilir | FR-1.12, FR-1.8 | ProfileAccessFilter, ProfileAccount, ProfileRepository, GET /api/v1/profile, V7 | AuthenticationFlowTest, ProfileSecurityHttpTest, EncryptedProfilePersistenceTest. TCKN, demografi ve etken madde alerjisi akışı gerçek oturumları kullanır. |
 | Doğum tarihinden yaş ve demografik alanların kaydı | FR-1.6, FR-1.7, FR-1.9 | DemographicsInput, ProfileDemographicsService, ProfileConfiguration, PUT /demographics | ProfileDomainTest, DemographicsInputTest, ProfileControllerHttpTest. |
 | Hastalık ekleme, düzenleme, silme | FR-1.3 | WhoIcdConditionCatalog, ProfileListService, /conditions | WhoIcdConditionCatalogTest, ProfileCatalogUnavailableHttpTest. Canlı WHO sürüm kontrolü için servis sahibi kimlik bilgisi sağlar. |
 | Etken ve yardımcı madde alerjisi ekleme, düzenleme, silme | FR-1.4 | ActiveIngredientCatalog, ExcipientDictionary, ExcipientImport, /allergies, V8 | ExcipientImportIntegrationTest ve EncryptedProfilePersistenceTest sentetik. Veri sahibi TİTCK kullanım koşullarını doğrular. Bağımsız ekip inceleyeni 20 ürünün bileşimini onaylar. |
