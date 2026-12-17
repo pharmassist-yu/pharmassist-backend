@@ -818,7 +818,7 @@ DELETE FROM flyway_schema_history WHERE version IN ('6','7','8','9');
 
     $v5ExpectedHistory = (
         $expectedHistory -split "`n" |
-        Where-Object { $_ -notmatch '^[678]\s' }
+        Where-Object { $_ -notmatch '^[6789]\s' }
     ) -join "`n"
 
     $v5InventorySql = @"
@@ -933,7 +933,7 @@ SELECT SHA2(CONCAT_WS('|',
  checksum, installed_by, installed_on, execution_time, success
 ),256)
 FROM flyway_schema_history
-WHERE version NOT IN ('6','7','8') ORDER BY installed_rank;
+WHERE version NOT IN ('6','7','8','9') ORDER BY installed_rank;
 "@
 
     $v5Before = (Invoke-Sql `
