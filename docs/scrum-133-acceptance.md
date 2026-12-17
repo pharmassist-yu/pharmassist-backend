@@ -1,0 +1,30 @@
+# SCRUM-133 kabul ve dağıtım
+
+[Jira kabul ölçütleri](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-133) ve PharmAssist Statement of Work S6-07.
+
+| Jira kabul ölçütü | SoW | Uygulama ve API/DB kanıtı | Test kanıtı ve kalan iş |
+| --- | --- | --- | --- |
+| TCKN kayıtlı hasta alanları kaydedebilir, düzenleyebilir ve okuyabilir | FR-1.12, FR-1.8 | ProfileAccessFilter, ProfileAccount, ProfileRepository, GET /api/v1/profile, V7 | ProfileSecurityHttpTest, EncryptedProfilePersistenceTest. Gerçek HTTP oturum akışı ayrıca doğrulanmalı. |
+| Doğum tarihinden yaş ve demografik alanların kaydı | FR-1.6, FR-1.7, FR-1.9 | DemographicsInput, ProfileDemographicsService, ProfileConfiguration, PUT /demographics | ProfileDomainTest, DemographicsInputTest, ProfileControllerHttpTest. |
+| Hastalık ekleme, düzenleme, silme | FR-1.3 | WhoIcdConditionCatalog, ProfileListService, /conditions | WhoIcdConditionCatalogTest, ProfileCatalogUnavailableHttpTest. Canlı WHO sürüm kontrolü için servis sahibi kimlik bilgisi sağlar. |
+| Etken ve yardımcı madde alerjisi ekleme, düzenleme, silme | FR-1.4 | ActiveIngredientCatalog, ExcipientDictionary, ExcipientImport, /allergies, V8 | ExcipientImportIntegrationTest ve EncryptedProfilePersistenceTest sentetik. Veri sahibi TİTCK kullanım koşullarını doğrular. Bağımsız ekip inceleyeni 20 ürünün bileşimini onaylar. |
+| İlaç ve kullanım rejimi ekleme, düzenleme, silme | FR-1.5 | ProfileMedicationService, ProfileRepository, /medications, profile-api.yaml | ProfileControllerHttpTest, MedicationInputTest, EncryptedProfilePersistenceTest. SCRUM-137 istemcide entryId ile liste üyeliğini korumalı. |
+| Geçersiz giriş kaydı bozmaz, ikinci hasta erişemez | FR-1.3–1.9 | ProfileInput, ProfileAccount, ProfileRepository. Oturum sahipliği, sürüm koşulları ve işlem içi doğrulama | ProfileSecurityHttpTest, ProfileControllerHttpTest, EncryptedProfilePersistenceTest. |
+| Saklanan hassas veriler korumalı | NFR-3.2 | EnvironmentProfileKeyProvider, ProfileEncryptionService, V7 AES-256-GCM zarf biçimi | EnvironmentProfileKeyProviderTest ve EncryptedProfilePersistenceTest. Operasyon sahibi ayrı ortamda yedekten geri yükleme tatbikatını tamamlar. |
+
+## Kararlar
+
+- K7 teknik aralık 0,001–9.999.999,999 ve en çok üç ondalık basamak. Sıklık sayısı ve aralığı pozitif 32 bit tamsayı. Doz ve sıklık hasta beyanıdır.
+- K9 medicationId katalog ürününü, entryId hasta rejimini tanımlar. Aynı ürüne birden fazla rejim eklenebilir. Her ekleme ayrı üyelik yaratır ve mevcut sürüm kontrollerine tabidir. İstemci güncelleme ve silmede entryId kullanır. SCRUM-134 ürün bazında değerlendirme yapıyorsa aynı ürüne ait rejimleri koruyarak ürün kimliğine göre gruplar.
+- K11 mevcut API kodları FEMALE, MALE ve belirtilmediyse null.
+- K12 ve K13 dört demografi anahtarı PUT isteğinde yer alır. Gebelik ve emzirme ayrı nullable boolean değerlerdir. false açık olumsuz beyandır.
+- K14 yaş Europe/Istanbul gününe göre doğum tarihinden türetilir. Tarih yoksa null. Listelerde NOT_RECORDED ve NONE_REPORTED ayrı kalır.
+
+## Yedek, dağıtım ve geri dönüş
+
+1. Azure DB yedeğinin geri yüklenebilirliğini izole ortamda doğrulayın. Veritabanı anlık görüntüsünü ve uygulama sürümünü kayıt altına alın. Profil KEK ve TCKN şifreleme/arama anahtarlarını, DB yedeğinden ayrı bir gizli kasada sürümleriyle saklayın. Anahtarları yeni ortam için güvenli üreteçten bağımsız 32 rastgele bayt olarak üretin ve Base64 kodlayın.
+2. İzole geri yüklemede yedeklenen anahtarların sürümlerini süreç ortamına gizli kasadan yükleyin. Sentetik hesabın profil değerlerini ve kayıt sürümlerini API üzerinden karşılaştırın. Yanlış profil KEK ile okunamadığını, eksik KEK ile profilin kullanılamadığını, geçersiz biçimle başlatmanın reddedildiğini doğrulayın. DB yedeği ve anahtarları erişim denetimli saklayın.
+3. WHO lisansı, sorgunun WHO'ya gittiğini açıklayan gizlilik bildirimi, üretim kimlik bilgileri ve ağ çıkışı doğrulansın. Testte yalnız sentetik arama kullanın. Onaylı katalog veri seti ve kontrollü uzak içe aktarma yolu kabul edilmeden örnek veya ham çıkarım yüklemeyin.
+4. Azure'da Flyway geçmişini doğrulayın ve hedef şemada V7–V8'i yalnız migrator kullanıcısıyla uygulayın. Render runtime hesabı gerekli DML yetkileriyle çalışır. Şema ve profil şifreleme ayarları doğrulandıktan sonra değişmez imajı yayınlayın.
+5. İzole ortamda profil kaydetme, oturum yenileme, silme, ikinci hesap izolasyonu ve iki katalog seçimini sınayın. Uygulama hatasında bir önceki uyumlu imaja dönün ve yazıları durdurun. Şema geri dönüşü gerekiyorsa önceden doğrulanmış yedeği ayrı veritabanına geri yükleyip anahtar sürümlerini eşleştirin. Kesim sonrası yazıları koruma stratejisini onaylamadan trafiği geri taşımayın.
+
