@@ -47,6 +47,7 @@ $minimum = [ordered]@{
     ProfileControllerHttpTest = 66
     ProfileCatalogUnavailableHttpTest = 5
     ExcipientImportTest = 8
+    ExcipientImportApplicationTest = 16
     StagingConfigurationTest = 215
     TestDatabaseIsolationTest = 81
 }
