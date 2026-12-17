@@ -35,10 +35,14 @@
 - AuthenticationFlowTest 42 test. Etken madde alerjisi gerçek oturumlarda ekleme, yabancı kayıt erişiminin reddi, yeniden girişte okuma, silme ve yeniden girişte silinmiş durum doğrulaması.
 - EncryptedProfilePersistenceTest 9 test. Aynı ürünün iki rejimi ayrı kaydedilir. Yabancı hesap okuyamaz ve bir rejim silindiğinde diğeri kalır. EnvironmentProfileKeyProviderTest 12 test. Sentetik zarf yedeklenen anahtarla geri okunur ve yanlış anahtar reddedilir.
 - ExcipientImportIntegrationTest 6 test ve WhoIcdConditionCatalogTest 13 test geçti. Canlı WHO ve onaylı yardımcı madde verisiyle işletim doğrulaması açık. Bu koşu V8 tabanını doğruladı. Etken madde emekliliği sonraki V9 değişikliğidir.
-- Veri deposu sample_import 15 test, 0 hata ve 0 atlama. Katalog kuyruğu 20 ürün ve 40 resmî referans içerir. S01, S07 ve S08 için altı belge çapraz kontrol edildi. S07 belgeleri TİTCK www adresinden açıldı. Dosya özetleri ve bağımsız onay bekliyor. Yeniden hesaplanmış resmî PDF özeti ve onaylı yardımcı madde yüklemesi sayısı 0.
+- Veri deposu sample_import 15 test, 0 hata ve 0 atlama. Katalog kuyruğu 20 ürün ve 40 resmî referans içerir. S01, S02, S03, S07 ve S08 için on belge çapraz kontrol edildi. S07 belgeleri TİTCK www adresinden açıldı. Dosya özetleri ve bağımsız onay bekliyor. Yeniden hesaplanmış resmî PDF özeti ve onaylı yardımcı madde yüklemesi sayısı 0.
 
 ## V9 etken madde emekliliği
 
 V9, `active_ingredient_retirement` tablosunda mevcut etken madde kimliğini ve emeklilik kararının veri sürümünü saklar. Etken madde satırı ve ürün ilişkileri yerinde kalır. Hasta profilinde daha önce seçilmiş kimlik okunabilir ve silinebilir. Katalog araması ve yeni seçimler emekli kimliği dışarıda bırakır.
 
 Dağıtım sırasında runtime hesabına yeni tablo için yalnız SELECT verin. Katalog veri sahibi onaylı sürümü veri tabanına aldıktan sonra, katalog yönetim yetkisi olan ayrı hesapla doğrulanmış `ingredient_id` ve `dataset_version_id` çiftini yeni tabloya bir işlem içinde ekleyin. Mevcut emeklilik satırında aynı sürümü doğrulayın. Farklı bir sürüm kayıtlıysa uzlaştırma yapılana kadar işlemi durdurun. Emeklilik kararının düzeltilmesi aynı yetkili hesapla yapılır ve denetim kaydında gerekçe tutulur. Katalog listesini, eski alerjinin okunmasını ve yeni seçimin reddini izole ortamda sınayın.
+
+V9 son doğrulamasında izole MySQL 8.4 ile 1.198 Maven testi ve 106 altyapı kontrolü geçti. AuthenticationFlowTest kapsamındaki tek senaryo, demografi ile hastalık, her iki alerji türü ve ilaç rejimini gerçek oturumlarda kaydetme, geri okuma, ikinci hesabın erişimini reddetme ve silmenin kalıcılığını kapsıyor. Hastalık seçimi bu senaryoda sentetik katalog bağdaştırıcısıyla yapıldı. Canlı WHO doğrulaması için yetkili test erişimi bekleniyor.
+
+EncryptedProfilePersistenceTest, emeklilik sonrası eski alerjinin okunmasını, yeni seçimin reddini ve geçmiş kaydın kaldırılmasını doğruladı. Sentetik şifreli profil satırı MySQL'e yedekten geri yazıldı, özgün anahtarla okundu ve yanlış anahtarla güvenli biçimde reddedildi. Dağıtım ortamındaki tam DB geri yükleme tatbikatı ayrıca yürütülür.
