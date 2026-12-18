@@ -1297,6 +1297,98 @@ class AuthenticationFlowTest {
         }
     }
 
+    // ---- SCRUM-134 active ingredient allergy assessment over the real chain ----
+
+    /**
+     * Real sessions, TCKN gate, encrypted profile and catalog rules together. Synthetic combination product;
+     * a technical regression, not a SCRUM-144 reference case.
+     */
+    @Test
+    void activeAllergyAssessmentUsesTheSessionPatientsProfileOverNativeAndWeb() throws Exception {
+        String email = registered();
+        String owner = nativeLogin(email);
+        String other = nativeLogin(registered());
+        mvc.perform(nativeTckn(owner, FIRST_TCKN)).andExpect(status().isOk());
+        mvc.perform(nativeTckn(other, SECOND_TCKN)).andExpect(status().isOk());
+
+        String label = "pa134-" + UUID.randomUUID().toString().substring(0, 10);
+        long first = insertCatalogRow("active_ingredient", "ingredient_id",
+                "INSERT INTO active_ingredient(standard_name,name_tr) VALUES (?,?)", label + "-a", label + "-a");
+        long second = insertCatalogRow("active_ingredient", "ingredient_id",
+                "INSERT INTO active_ingredient(standard_name,name_tr) VALUES (?,?)", label + "-b", label + "-b");
+        jdbc.update("UPDATE active_ingredient SET moiety_ingredient_id=ingredient_id WHERE ingredient_id IN (?,?)", first, second);
+        catalogCleanup.add(() -> jdbc.update(
+                "UPDATE active_ingredient SET moiety_ingredient_id=NULL WHERE ingredient_id IN (?,?)", first, second));
+        long dataset = insertCatalogRow("dataset_version", "dataset_version_id",
+                "INSERT INTO dataset_version(version_label) VALUES (?)", label);
+        long form = insertCatalogRow("pharmaceutical_form", "form_id",
+                "INSERT INTO pharmaceutical_form(code,name_tr) VALUES (?,?)", label, label);
+        long unit = insertCatalogRow("unit", "unit_id",
+                "INSERT INTO unit(code,dimension,factor_to_base) VALUES (?,'MASS',1)", label);
+        long source = insertCatalogRow("source_document", "source_id", """
+                INSERT INTO source_document(document_type,title,url,document_version_date,access_date,last_review_date,file_sha256)
+                VALUES ('SMPC_KUB','Synthetic',?,'2026-01-01','2026-01-02','2026-01-03',?)
+                """, "https://example.invalid/" + label, "0".repeat(64));
+        long medication = insertCatalogRow("medication_product", "medication_id", """
+                INSERT INTO medication_product(product_name,form_id,is_combination,primary_source_id,dataset_version_id,
+                    validation_status,last_review_date) VALUES (?,?,1,?,?,'VERIFIED','2026-01-03')
+                """, label, form, source, dataset);
+        jdbc.update("INSERT INTO medication_source(medication_id,source_id) VALUES (?,?)", medication, source);
+        catalogCleanup.add(() -> jdbc.update("DELETE FROM medication_source WHERE medication_id=?", medication));
+        for (long ingredient : List.of(first, second)) {
+            jdbc.update("""
+                    INSERT INTO medication_active_ingredient(medication_id, ingredient_id, strength_value, strength_unit_id,
+                      concentration_basis, strength_text_source, normalized_strength, source_id, source_section,
+                      verification_status, dataset_version_id)
+                    VALUES (?, ?, 1, ?, 'PER_UNIT_DOSE', '1 mg', 1, ?, '2', 'VERIFIED', ?)
+                    """, medication, ingredient, unit, source, dataset);
+        }
+        catalogCleanup.add(() -> jdbc.update("DELETE FROM medication_active_ingredient WHERE medication_id=?", medication));
+        jdbc.update("""
+                INSERT INTO validation_record(medication_id,reviewer,review_date,outcome,checked_fields,dataset_version_id)
+                VALUES (?, 'Synthetic', '2026-01-03', 'APPROVED', JSON_ARRAY('record','active_ingredients'), ?)
+                """, medication, dataset);
+        catalogCleanup.add(() -> jdbc.update("DELETE FROM validation_record WHERE medication_id=?", medication));
+
+        mvc.perform(nativeJson(post("/api/v1/profile/allergies/active"),
+                        "{\"type\":\"ACTIVE\",\"activeIngredientId\":" + second + "}")
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isCreated());
+
+        String path = ProfileEndpoints.ACTIVE_ALLERGY_ASSESSMENT;
+        String body = "{\"medicationId\":\"" + medication + "\",\"confirmed\":true}";
+        // Native: token only, no CSRF; the patient is the session's, never the body's.
+        mvc.perform(nativeJson(post(path), body).header(AuthTransport.TOKEN_HEADER, owner))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.assessmentStatus").value("COMPLETE"))
+                .andExpect(jsonPath("$.medication.id").value(Long.toString(medication)))
+                .andExpect(jsonPath("$.warnings.length()").value(1))
+                .andExpect(jsonPath("$.warnings[0].componentIngredientId").value(Long.toString(second)))
+                .andExpect(jsonPath("$.warnings[0].source.sourceId").value(Long.toString(source)))
+                .andExpect(jsonPath("$.checkedScope.checkedComponents.length()").value(2))
+                .andExpect(jsonPath("$.noMatch").isEmpty())
+                .andExpect(jsonPath("$.notice.code").value("INFORMATIONAL_USE_ONLY"))
+                .andExpect(jsonPath("$.notice.approved").value(false));
+        // The other patient is assessed on their own, empty, profile.
+        mvc.perform(nativeJson(post(path), body).header(AuthTransport.TOKEN_HEADER, other))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.warnings").isEmpty())
+                .andExpect(jsonPath("$.unavailableChecks[0].code").value("ALLERGY_LIST_NOT_RECORDED"));
+        mvc.perform(nativeJson(post(path), body).header(AuthTransport.TOKEN_HEADER, owner)
+                        .cookie(new Cookie(AuthTransport.SESSION_COOKIE, "x")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("MIXED_AUTH_TRANSPORT"));
+        mvc.perform(nativeJson(post(path), body))
+                .andExpect(status().isUnauthorized());
+
+        // Web: session cookie plus CSRF header; without the header the request is refused first.
+        WebSession web = csrf(webLogin(email));
+        mvc.perform(webJson(post(path), web, body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.assessmentStatus").value("COMPLETE"))
+                .andExpect(jsonPath("$.warnings[0].componentIngredientId").value(Long.toString(second)));
+        mvc.perform(webJson(post(path), web.withoutToken(), body))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+    }
+
     private record ProfileEntryFixture(String path, String body, String idField, long catalogId) {}
 
     private long insertCatalogRow(String table, String idColumn, String sql, Object... values) {

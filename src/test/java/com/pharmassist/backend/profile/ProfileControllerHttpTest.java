@@ -133,8 +133,10 @@ class ProfileControllerHttpTest {
 	@Test
 	void unsupportedPatchReachesMvcOnlyForDocumentedProfilePaths() throws Exception {
 		var paths = (Map<?, ?>) ProfileOpenApiContractTest.spec().get("paths");
-		assertThat(paths).hasSize(18);
+		assertThat(paths).hasSize(19);
 		for (var path : paths.keySet()) {
+			// SCRUM-134's controller is not in this slice; ActiveAllergyAssessmentHttpTest covers its 405s.
+			if (path.toString().startsWith("/profile/risk-assessment/")) continue;
 			String uri = "/api/v1" + path.toString().replace("{entryId}", entry.toString());
 			mvc.perform(patch(uri).session(patient).with(csrf()))
 					.andExpect(status().isMethodNotAllowed())
@@ -482,13 +484,17 @@ class ProfileControllerHttpTest {
 	static List<Arguments> operations() throws Exception {
 		var cases = new ArrayList<Arguments>();
 		var paths = (Map<?, ?>) ProfileOpenApiContractTest.spec().get("paths");
-		paths.forEach((path, methods) -> ((Map<?, ?>) methods).forEach((verb, operation) -> {
-			var responses = (Map<?, ?>) ((Map<?, ?>) operation).get("responses");
-			String success = responses.keySet().stream().map(Object::toString)
-					.filter(code -> code.startsWith("2")).findFirst().orElseThrow();
-			cases.add(Arguments.of(HttpMethod.valueOf(verb.toString().toUpperCase(Locale.ROOT)),
-					"/api/v1" + path, Integer.parseInt(success)));
-		}));
+		paths.forEach((path, methods) -> {
+			// SCRUM-134 is another controller; ActiveAllergyAssessmentHttpTest runs the same access matrix on it.
+			if (path.toString().startsWith("/profile/risk-assessment/")) return;
+			((Map<?, ?>) methods).forEach((verb, operation) -> {
+				var responses = (Map<?, ?>) ((Map<?, ?>) operation).get("responses");
+				String success = responses.keySet().stream().map(Object::toString)
+						.filter(code -> code.startsWith("2")).findFirst().orElseThrow();
+				cases.add(Arguments.of(HttpMethod.valueOf(verb.toString().toUpperCase(Locale.ROOT)),
+						"/api/v1" + path, Integer.parseInt(success)));
+			});
+		});
 		assertThat(cases).hasSize(27);
 		return cases;
 	}

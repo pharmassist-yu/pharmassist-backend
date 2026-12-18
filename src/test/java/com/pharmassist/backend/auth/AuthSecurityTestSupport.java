@@ -25,12 +25,18 @@ import org.springframework.context.annotation.Import;
 public class AuthSecurityTestSupport {
 
 	public static MockHttpSession patient(ApplicationContext context, long accountId) {
+		return session(context, accountId, "PATIENT");
+	}
+
+	/** A signed-in session for any role, e.g. to check that non-patients are refused. */
+	public static MockHttpSession session(ApplicationContext context, long accountId, String role) {
 		MockHttpSession session = new MockHttpSession();
 		session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY,
 				new SecurityContextImpl(UsernamePasswordAuthenticationToken.authenticated(Long.toString(accountId), null,
-						List.of(new SimpleGrantedAuthority("ROLE_PATIENT")))));
+						List.of(new SimpleGrantedAuthority("ROLE_" + role)))));
 		Mockito.when(context.getBean(AuthSessionRepository.class).find(session.getId())).thenReturn(Optional.of(
-				new AuthSessionRepository.SessionAccount(accountId, "patient@example.invalid", "Test", "PATIENT", true, Instant.now())));
+				new AuthSessionRepository.SessionAccount(accountId, role.toLowerCase(java.util.Locale.ROOT) + "@example.invalid",
+						"Test", role, true, Instant.now())));
 		return session;
 	}
 
