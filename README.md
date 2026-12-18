@@ -747,18 +747,24 @@ Any later address updates require the database owner's separately authorized dep
 
 ### 5. Live Render Free staging deployment (Phase 4)
 
-The backend is live at **https://pharmassist-backend-staging.onrender.com** on Render Free in
-Frankfurt, using Azure MySQL **8.4.11** in Poland Central. The operator reports live commit
-**`613e1441c7d20598dc8c16bb60b11abf3ddd7d86`** from
-`feature/SCRUM-114-initial-staging-environment`. This is the initial feature-branch deployment;
-it has not been merged into `main`. Future releases follow the reviewed `main` policy after merge.
-Azure schema, service accounts, minimum grants, V1/V2 migration and migrator lock were completed
-in Phase 3; do not repeat bootstrap or the initial migration during backend deployment.
-**Current revision (2026-12-11).** After PR #9 merged, V2.1 was applied to Azure staging and
-Render now runs **`main` at `0a1a01d`**; see [section 6](#6-v21-staging-upgrade-before-deploying-main).
-The feature-commit details in this section record the initial deployment.
+The backend staging URL is **https://pharmassist-backend-staging.onrender.com**. It uses Render Free
+in Frankfurt and Azure MySQL **8.4.11** in Poland Central.
 
-**Live verification (2026-12-11).** Independent read-only HTTPS GETs returned:
+**Last verified release (2026-12-18).** Render deployed the reviewed `main` commit
+[`fc5a60f`](https://github.com/pharmassist-yu/pharmassist-backend/commit/fc5a60fc45b0388b9b6c98b947b9df073d204625).
+Azure staging was at V9 and the runtime validated all 10 Flyway migrations.
+HTTPS checks returned `UP` for health and `ok` for ping. The PAROL search returned results,
+and the selected product detail returned KÜB and KT sources. The release record also covers
+CORS, signed-in profile access, confirmed medication assessment and the rollback route.
+[SCRUM-128 release evidence](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-128?focusedCommentId=10074)
+and [Render deployment](https://dashboard.render.com/web/srv-dce26ed9el5s738hfsvg/deploys/dep-dcioinutlv9c738h3okg).
+
+**Initial deployment history.** Phase 3 configured the Azure schema, service accounts and minimum
+grants, applied V1/V2 and locked the migrator. The first Render deployment used feature-branch
+commit `613e1441c7d20598dc8c16bb60b11abf3ddd7d86`. After PR #9 merged, the V2.1 deployment
+used `main` commit `0a1a01d`. See [section 6](#6-v21-staging-upgrade-before-deploying-main).
+
+**Initial live verification (2026-12-11).** Independent read-only HTTPS GETs returned:
 
 | Endpoint | HTTP status | JSON status | Observation |
 |---|---|---|---|
@@ -771,9 +777,10 @@ facts supplied by the operator; no cloud control-plane changes or Azure probes w
 These point-in-time results establish endpoint reachability/readiness, not sustained performance
 or availability. Phase 3 and approved local evidence are reused rather than rerun.
 
-**Setup and redeployment instructions.** Use the existing staging service and these settings;
-do not create a duplicate database or rerun V1/V2. Select the recorded commit for reproducing this
-initial deployment; move future releases to a reviewed `main` commit only after merge.
+**Setup and redeployment instructions.** Reuse the existing staging service and select a reviewed
+commit from `main`. Before deploying, verify that the applied schema history matches the migrations
+packaged in that revision. Keep runtime Flyway disabled and apply any planned migrations through the
+controlled migration process.
 
 | Render field | Exact setting |
 |---|---|
@@ -781,7 +788,7 @@ initial deployment; move future releases to a reviewed `main` commit only after 
 | Service / public hostname | `pharmassist-backend-staging.onrender.com` (existing live service) |
 | Region | **Frankfurt**; Azure remains in Poland Central |
 | Instance type | **Free**; no disk, database, paid job or dedicated IP |
-| Repository / deployed revision | `pharmassist-yu/pharmassist-backend`; initial feature-branch commit `613e1441c7d20598dc8c16bb60b11abf3ddd7d86`; future releases use reviewed `main` after merge |
+| Repository / deployed revision | `pharmassist-yu/pharmassist-backend`, reviewed `main` commit. Last verified staging revision: `fc5a60f`. |
 | Root Directory | Leave blank (repository root) |
 | Dockerfile Path / Docker Build Context | `./Dockerfile` / `.` |
 | Docker Command / pre-deploy command | Leave blank; use the default cloud entrypoint, no migration command |
@@ -799,7 +806,7 @@ DB_USERNAME=pharmassist_app
 DB_PASSWORD=<existing-app-password>
 DB_TRUSTSTORE_TYPE=PKCS12
 DB_TRUSTSTORE_PASSWORD=<existing-PKCS12-v2-password>
-PHARMASSIST_CORS_ALLOWED_ORIGINS=https://pharmassist.invalid
+PHARMASSIST_CORS_ALLOWED_ORIGINS=https://pharmassist-web-staging.vercel.app
 SERVER_ADDRESS=0.0.0.0
 ```
 
@@ -810,11 +817,11 @@ Docker build arguments. Render makes environment values available as build argum
 Dockerfile neither declares nor consumes secret arguments. See [Docker deployment](https://render.com/docs/docker),
 [port binding](https://render.com/docs/web-services#port-binding) and [health checks](https://render.com/docs/health-checks).
 
-The temporary CORS origin `https://pharmassist.invalid` uses a reserved, non-resolving domain;
-no wildcard is enabled. No frontend origin is approved yet and frontend deployment is outside
-SCRUM-114. Replace this value with exact approved origin(s) before frontend integration. It does
-not block backend deployment, requests without an Origin header, `/api/ping` or health checks.
-CORS is not authentication; the existing same-origin authentication design remains unchanged.
+The approved staging web origin is `https://pharmassist-web-staging.vercel.app`. The SCRUM-128
+catalog preflight returned HTTP 200 for this origin and HTTP 403 for an unapproved origin.
+Use exact approved origins. Route web API requests through the web origin for the cookie session
+and CSRF. The Expo Web deployment and browser verification are tracked in
+[SCRUM-140](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-140).
 
 **PKCS12 secret delivery.** Use the existing Phase 3 `azure-mysql-truststore-v2.p12`, containing
 the two verified public root CAs and no private keys. Its SHA-256 is
@@ -885,7 +892,7 @@ have evidence; the broader operational criteria retain their own status:
 | Initial schema, verified TLS and account separation | **Passed in Phase 3:** V1/V2 once, exact minimum grants, `REQUIRE SSL`, app identity and locked migrator; evidence reused |
 | Secure runtime configuration | **Implemented:** explicit staging, `pharmassist_app`, `VERIFY_IDENTITY`, Flyway disabled and runtime PKCS12; deployed revision recorded above |
 | Public backend ping and health | **Passed:** independent HTTPS GETs, HTTP 200 with `ok` / `UP` on 2026-12-11 |
-| Frontend integration | **Pending, outside SCRUM-114 frontend scope:** retain temporary restrictive CORS; configure approved origins before integration. Does not block backend smoke verification |
+| Frontend integration | **Backend CORS verified in SCRUM-128.** Expo Web deployment and browser verification are tracked in SCRUM-140. |
 | Displayed cost | **Reported:** Azure 0 / Render $0; remaining Azure credit, spending limit and billing/quota validation **pending** |
 | Runtime CPU/RAM and cold-start measurements | **Unverified:** Free metrics unavailable; local heap estimate is not live usage |
 | Backups at least every 24 h / 100% successful scheduled restores, tested each release (NFR-5.1/5.2) | **Pending measured evidence:** retention settings alone are insufficient |
