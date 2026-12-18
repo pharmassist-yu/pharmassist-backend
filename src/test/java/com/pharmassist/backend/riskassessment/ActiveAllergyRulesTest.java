@@ -19,6 +19,7 @@ import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Ch
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.NoMatchBasis;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Pair;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Source;
+import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.SourceStatus;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.UnavailableCheck;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Verification;
 import com.pharmassist.backend.riskassessment.ActiveAllergyRules.AllergyList;
@@ -97,6 +98,36 @@ class ActiveAllergyRulesTest {
 			assertThat(w.componentVerification()).isEqualTo(Verification.VERIFIED);
 			assertThat(w.allergyRetired()).isFalse();
 			assertThat(w.source()).isEqualTo(source(A));
+			assertThat(w.sourceStatus()).isEqualTo(SourceStatus.CURRENT_KUB);
+			assertThat(w.message()).isEqualTo(SourceStatus.CURRENT_KUB.message);
+		});
+	}
+
+	/** PR #19 review: no current KÜB keeps the warning, says so, and is never a complete or confirmed match. */
+	@Test
+	void missingCurrentKubKeepsTheWarningSaysSoAndIsIncomplete() {
+		// Everything else is known and verified, so the missing source is the only gap.
+		var unsourced = new Component(A, "madde-a", null, null, true, null);
+		var result = evaluate(present(A), refs(allergy(A, null)), unsourced);
+		assertIncomplete(result);
+		assertThat(codes(result)).containsExactly(COMPONENT_SOURCE_MISSING);
+		assertThat(ids(result, COMPONENT_SOURCE_MISSING)).containsExactly(String.valueOf(A));
+		assertThat(result.noMatch()).isNull();
+		assertThat(result.warnings()).singleElement().satisfies(w -> {
+			assertThat(w.componentIngredientId()).isEqualTo(String.valueOf(A));
+			assertThat(w.source()).isNull();
+			assertThat(w.sourceStatus()).isEqualTo(SourceStatus.CURRENT_KUB_NOT_FOUND);
+			assertThat(w.message()).isEqualTo(SourceStatus.CURRENT_KUB_NOT_FOUND.message)
+					.contains("güncel KÜB", "kaynağı bulunamadı", "kaynakla doğrulanmadı");
+		});
+		assertThat(result.checkedScope().checkedComponents().getFirst().sourceId()).isNull();
+
+		// The same product with its current KÜB: unchanged, complete and source-confirmed.
+		var sourced = evaluate(present(A), refs(allergy(A, null)), component(A, null));
+		assertComplete(sourced);
+		assertThat(sourced.warnings()).singleElement().satisfies(w -> {
+			assertThat(w.source()).isEqualTo(source(A));
+			assertThat(w.sourceStatus()).isEqualTo(SourceStatus.CURRENT_KUB);
 		});
 	}
 
@@ -211,6 +242,8 @@ class ActiveAllergyRulesTest {
 		assertThat(result.warnings()).hasSize(2);
 		assertThat(result.warnings().get(0).componentVerification()).isEqualTo(Verification.UNVERIFIED);
 		assertThat(result.warnings().get(1).source()).isNull();
+		assertThat(result.warnings().get(0).sourceStatus()).isEqualTo(SourceStatus.CURRENT_KUB);
+		assertThat(result.warnings().get(1).sourceStatus()).isEqualTo(SourceStatus.CURRENT_KUB_NOT_FOUND);
 		assertThat(result.checkedScope().checkedComponents().get(1).sourceId()).isNull();
 	}
 

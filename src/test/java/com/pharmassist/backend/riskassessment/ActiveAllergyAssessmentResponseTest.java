@@ -17,6 +17,8 @@ import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Me
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.NoMatch;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.NoMatchBasis;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Reason;
+import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Source;
+import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.SourceStatus;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.UnavailableCheck;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Verification;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Warning;
@@ -30,8 +32,11 @@ class ActiveAllergyAssessmentResponseTest {
 	private static final JsonMapper JSON = JsonMapper.builder().build();
 	private static final Medication MEDICATION = new Medication("12", "Ürün", Verification.VERIFIED);
 	private static final UnavailableCheck CHECK = new UnavailableCheck(CheckCode.NO_COMPONENTS, List.of(), List.of());
-	private static final Warning WARNING = new Warning("ACTIVE_INGREDIENT_ALLERGY", "9", "9", "madde",
-			"SAME_INGREDIENT", Verification.VERIFIED, false, null);
+	private static final Source SOURCE = new Source("31", "KÜB", "Sentetik KÜB", "https://example.invalid/kub", "2");
+	private static final Warning WARNING = Warning.of("9", "madde", Verification.VERIFIED, false, SOURCE);
+	private static final Warning UNSOURCED = Warning.of("9", "madde", Verification.VERIFIED, false, null);
+	private static final String FOUND = SourceStatus.CURRENT_KUB.message;
+	private static final String NOT_FOUND = SourceStatus.CURRENT_KUB_NOT_FOUND.message;
 
 	@ParameterizedTest
 	@EnumSource(Reason.class)
@@ -111,11 +116,58 @@ class ActiveAllergyAssessmentResponseTest {
 	@Test
 	void warningsAreOnlyExactIngredientMatches() {
 		assertThatThrownBy(() -> new Warning("ACTIVE_INGREDIENT_ALLERGY", "9", "10", "madde", "SAME_INGREDIENT",
-				Verification.VERIFIED, false, null)).isInstanceOf(IllegalArgumentException.class);
+				Verification.VERIFIED, false, SOURCE, SourceStatus.CURRENT_KUB, FOUND))
+				.isInstanceOf(IllegalArgumentException.class);
 		assertThatThrownBy(() -> new Warning("ACTIVE_INGREDIENT_ALLERGY", "9", "9", "madde", "SAME_MOIETY",
-				Verification.VERIFIED, false, null)).isInstanceOf(IllegalArgumentException.class);
+				Verification.VERIFIED, false, SOURCE, SourceStatus.CURRENT_KUB, FOUND))
+				.isInstanceOf(IllegalArgumentException.class);
 		assertThatThrownBy(() -> new Warning("INTERACTION", "9", "9", "madde", "SAME_INGREDIENT",
-				Verification.VERIFIED, false, null)).isInstanceOf(IllegalArgumentException.class);
+				Verification.VERIFIED, false, SOURCE, SourceStatus.CURRENT_KUB, FOUND))
+				.isInstanceOf(IllegalArgumentException.class);
+	}
+
+	@Test
+	void sourceStatusAndWordingFollowTheSource() {
+		assertThat(WARNING.sourceStatus()).isEqualTo(SourceStatus.CURRENT_KUB);
+		assertThat(WARNING.message()).isEqualTo(FOUND).contains("güncel KÜB").doesNotContain("bulunamadı");
+		assertThat(UNSOURCED.sourceStatus()).isEqualTo(SourceStatus.CURRENT_KUB_NOT_FOUND);
+		assertThat(UNSOURCED.source()).isNull();
+		assertThat(UNSOURCED.message()).isEqualTo(NOT_FOUND)
+				.contains("güncel KÜB", "kaynağı bulunamadı", "kaynakla doğrulanmadı", "eksik");
+		// A missing source can never be shown as found, nor a found one as missing, nor reworded.
+		assertThatThrownBy(() -> new Warning("ACTIVE_INGREDIENT_ALLERGY", "9", "9", "madde", "SAME_INGREDIENT",
+				Verification.VERIFIED, false, null, SourceStatus.CURRENT_KUB, FOUND))
+				.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new Warning("ACTIVE_INGREDIENT_ALLERGY", "9", "9", "madde", "SAME_INGREDIENT",
+				Verification.VERIFIED, false, SOURCE, SourceStatus.CURRENT_KUB_NOT_FOUND, NOT_FOUND))
+				.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new Warning("ACTIVE_INGREDIENT_ALLERGY", "9", "9", "madde", "SAME_INGREDIENT",
+				Verification.VERIFIED, false, null, SourceStatus.CURRENT_KUB_NOT_FOUND, "Eşleşme doğrulandı."))
+				.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new Warning("ACTIVE_INGREDIENT_ALLERGY", "9", "9", "madde", "SAME_INGREDIENT",
+				Verification.VERIFIED, false, null, null, NOT_FOUND)).isInstanceOf(NullPointerException.class);
+	}
+
+	@Test
+	void unsourcedWarningIsOnlyInAnIncompleteResultThatReportsTheMissingSource() throws Exception {
+		var scope = scope(AllergyListStatus.PRESENT);
+		var otherCheck = new UnavailableCheck(CheckCode.PRODUCT_RECORD_NOT_VERIFIED, List.of(), List.of());
+		assertInvalid(AssessmentStatus.COMPLETE, null, MEDICATION, List.of(UNSOURCED), List.of(), scope, null);
+		assertInvalid(AssessmentStatus.INCOMPLETE, null, MEDICATION, List.of(UNSOURCED), List.of(otherCheck), scope,
+				null);
+		assertInvalid(AssessmentStatus.INCOMPLETE, null, MEDICATION, List.of(UNSOURCED), List.of(
+				new UnavailableCheck(CheckCode.COMPONENT_SOURCE_MISSING, List.of("10"), List.of())), scope, null);
+
+		var response = new ActiveAllergyAssessmentResponse(AssessmentStatus.INCOMPLETE, null, MEDICATION,
+				List.of(UNSOURCED), List.of(new UnavailableCheck(CheckCode.COMPONENT_SOURCE_MISSING, List.of("9"),
+						List.of())), scope, null, AssessmentNotice.CURRENT);
+		JsonNode warning = JSON.readTree(JSON.writeValueAsString(response)).get("warnings").get(0);
+		assertThat(warning.propertyNames()).containsExactly("riskType", "allergyIngredientId",
+				"componentIngredientId", "ingredientName", "matchBasis", "componentVerification", "allergyRetired",
+				"source", "sourceStatus", "message");
+		assertThat(warning.get("source").isNull()).isTrue();
+		assertThat(warning.get("sourceStatus").asString()).isEqualTo("CURRENT_KUB_NOT_FOUND");
+		assertThat(warning.get("message").asString()).isEqualTo(NOT_FOUND);
 	}
 
 	@Test

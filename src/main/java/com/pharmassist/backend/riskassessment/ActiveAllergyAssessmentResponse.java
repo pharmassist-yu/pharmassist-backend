@@ -12,6 +12,9 @@ import java.util.Objects;
  * <li>An assessed result has a medication and a {@code checkedScope}; it is {@code COMPLETE} exactly when
  * {@code unavailableChecks} is empty.</li>
  * <li>{@code noMatch} is present exactly when the result is {@code COMPLETE} with no warnings.</li>
+ * <li>A warning without a current KÜB source says so ({@code CURRENT_KUB_NOT_FOUND} and its fixed message), and
+ * the result is then {@code INCOMPLETE} with {@code COMPONENT_SOURCE_MISSING} for that component: a missing
+ * source never removes the warning and never shows it as source-confirmed.</li>
  * <li>{@code notice} is never null; the lists are never null.</li>
  * </ul>
  */
@@ -49,6 +52,21 @@ record ActiveAllergyAssessmentResponse(AssessmentStatus assessmentStatus, Reason
 		NoMatchBasis(String message) { this.message = message; }
 	}
 
+	/**
+	 * Whether the matched component is documented in a current KÜB. The wording is fixed per status; the
+	 * not-found text says that the match was not confirmed by a source.
+	 */
+	enum SourceStatus {
+		CURRENT_KUB("Bu ürün, profilinizde alerji olarak kayıtlı bir etken maddeyi içeriyor. Bu etken madde, ürünün "
+				+ "güncel KÜB (Kısa Ürün Bilgisi) belgesinde yer alıyor."),
+		CURRENT_KUB_NOT_FOUND("Bu ürün, katalog kaydına göre profilinizde alerji olarak kayıtlı bir etken maddeyi "
+				+ "içeriyor. Bu etken madde için güncel KÜB (Kısa Ürün Bilgisi) kaynağı bulunamadı; eşleşme kaynakla "
+				+ "doğrulanmadı ve değerlendirme eksik kaldı.");
+
+		final String message;
+		SourceStatus(String message) { this.message = message; }
+	}
+
 	ActiveAllergyAssessmentResponse {
 		Objects.requireNonNull(assessmentStatus);
 		Objects.requireNonNull(notice);
@@ -73,6 +91,15 @@ record ActiveAllergyAssessmentResponse(AssessmentStatus assessmentStatus, Reason
 			if (noMatch != null && (noMatch.basis() == NoMatchBasis.NONE_REPORTED)
 					!= (checkedScope.allergyListStatus() == AllergyListStatus.NONE_REPORTED)) {
 				throw new IllegalArgumentException("noMatch basis must follow the allergy list");
+			}
+			List<String> missing = unavailableChecks.stream()
+					.filter(check -> check.code() == CheckCode.COMPONENT_SOURCE_MISSING).findFirst()
+					.map(UnavailableCheck::ingredientIds).orElse(List.of());
+			for (Warning warning : warnings) {
+				if (warning.sourceStatus() == SourceStatus.CURRENT_KUB_NOT_FOUND
+						&& !missing.contains(warning.componentIngredientId())) {
+					throw new IllegalArgumentException("an unsourced warning needs COMPONENT_SOURCE_MISSING");
+				}
 			}
 		}
 	}
@@ -99,15 +126,29 @@ record ActiveAllergyAssessmentResponse(AssessmentStatus assessmentStatus, Reason
 	}
 
 	record Warning(String riskType, String allergyIngredientId, String componentIngredientId, String ingredientName,
-			String matchBasis, Verification componentVerification, boolean allergyRetired, Source source) {
+			String matchBasis, Verification componentVerification, boolean allergyRetired, Source source,
+			SourceStatus sourceStatus, String message) {
 		Warning {
 			Objects.requireNonNull(allergyIngredientId);
 			Objects.requireNonNull(componentIngredientId);
 			Objects.requireNonNull(componentVerification);
+			Objects.requireNonNull(sourceStatus);
 			if (!RISK_TYPE.equals(riskType) || !SAME_INGREDIENT.equals(matchBasis)
 					|| !allergyIngredientId.equals(componentIngredientId)) {
 				throw new IllegalArgumentException("only exact ingredient matches are warnings");
 			}
+			if ((source == null) != (sourceStatus == SourceStatus.CURRENT_KUB_NOT_FOUND)
+					|| !sourceStatus.message.equals(message)) {
+				throw new IllegalArgumentException("source status and message must follow the source");
+			}
+		}
+
+		/** The wire form of a warning; status and wording follow {@code source}. */
+		static Warning of(String ingredientId, String ingredientName, Verification componentVerification,
+				boolean allergyRetired, Source source) {
+			SourceStatus status = source == null ? SourceStatus.CURRENT_KUB_NOT_FOUND : SourceStatus.CURRENT_KUB;
+			return new Warning(RISK_TYPE, ingredientId, ingredientId, ingredientName, SAME_INGREDIENT,
+					componentVerification, allergyRetired, source, status, status.message);
 		}
 		@Override public String toString() { return "Warning[redacted]"; }
 	}

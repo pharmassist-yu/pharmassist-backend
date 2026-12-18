@@ -207,9 +207,7 @@ final class ActiveAllergyRules {
 
 	private static Warning warning(AllergyReference allergy, Component component) {
 		String id = String.valueOf(component.ingredientId());
-		return new Warning(ActiveAllergyAssessmentResponse.RISK_TYPE, id, id, component.name(),
-				ActiveAllergyAssessmentResponse.SAME_INGREDIENT, verification(component), allergy.retired(),
-				component.source());
+		return Warning.of(id, component.name(), verification(component), allergy.retired(), component.source());
 	}
 
 	private static CheckedComponent checkedComponent(Component component) {

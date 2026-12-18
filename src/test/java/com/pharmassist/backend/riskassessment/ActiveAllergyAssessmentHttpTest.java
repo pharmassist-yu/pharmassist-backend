@@ -271,9 +271,33 @@ class ActiveAllergyAssessmentHttpTest {
 				.andExpect(jsonPath("$.warnings[0].componentIngredientId").value("9"))
 				.andExpect(jsonPath("$.warnings[0].source.documentType").value("KÜB"))
 				.andExpect(jsonPath("$.warnings[0].source.sourceId").value("31"))
+				.andExpect(jsonPath("$.warnings[0].sourceStatus").value("CURRENT_KUB"))
+				.andExpect(jsonPath("$.warnings[0].message").value(containsString("güncel KÜB")))
 				.andExpect(jsonPath("$.checkedScope.datasetVersionId").value("3"))
 				.andExpect(jsonPath("$.checkedScope.notChecked[0]").value("EXCIPIENTS"))
 				.andExpect(jsonPath("$.unavailableChecks").isEmpty()).andExpect(jsonPath("$.noMatch").isEmpty());
+	}
+
+	/** PR #19 review: the HTTP answer for a known allergy whose component has no current KÜB. */
+	@Test
+	void missingCurrentKubKeepsTheWarningAndSaysTheMatchIsNotSourceConfirmed() throws Exception {
+		var unsourced = new Component(9, "sentetik-9", 90L, null, true, null);
+		when(catalog.visibleProduct(12)).thenReturn(Optional.of(product(true, component(8, 80L), unsourced)));
+		when(profile.activeIngredientAllergies()).thenReturn(new ActiveAllergies(ListStatus.PRESENT, Set.of(9L)));
+		when(catalog.references(Set.of(9L))).thenReturn(Map.of(9L, new AllergyReference(9, 90L, null, false)));
+		documented(mvc.perform(assess(CONFIRMED)), 200).andExpect(jsonPath("$.assessmentStatus").value("INCOMPLETE"))
+				.andExpect(jsonPath("$.warnings.length()").value(1))
+				.andExpect(jsonPath("$.warnings[0].riskType").value("ACTIVE_INGREDIENT_ALLERGY"))
+				.andExpect(jsonPath("$.warnings[0].componentIngredientId").value("9"))
+				.andExpect(jsonPath("$.warnings[0].source").isEmpty())
+				.andExpect(jsonPath("$.warnings[0].sourceStatus").value("CURRENT_KUB_NOT_FOUND"))
+				.andExpect(jsonPath("$.warnings[0].message").value(containsString("kaynağı bulunamadı")))
+				.andExpect(jsonPath("$.warnings[0].message").value(containsString("kaynakla doğrulanmadı")))
+				.andExpect(jsonPath("$.unavailableChecks.length()").value(1))
+				.andExpect(jsonPath("$.unavailableChecks[0].code").value("COMPONENT_SOURCE_MISSING"))
+				.andExpect(jsonPath("$.unavailableChecks[0].ingredientIds[0]").value("9"))
+				.andExpect(jsonPath("$.noMatch").isEmpty())
+				.andExpect(jsonPath("$.notice.code").value("INFORMATIONAL_USE_ONLY"));
 	}
 
 	@Test

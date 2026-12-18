@@ -170,6 +170,7 @@ class ActiveAllergyReferenceCasesTest {
 			assertThat(w.componentVerification()).isEqualTo(Verification.VERIFIED);
 			assertThat(w.source().sourceId()).isEqualTo(id(built.source()));
 			assertThat(w.source().url()).isEqualTo(text(tc.get("evidence"), "url"));
+			assertThat(w.sourceStatus()).isEqualTo(ActiveAllergyAssessmentResponse.SourceStatus.CURRENT_KUB);
 		});
 		assertThat(codes(response)).containsExactlyInAnyOrder(CheckCode.PRODUCT_RECORD_NOT_VERIFIED,
 				CheckCode.MOIETY_MAPPING_MISSING);

@@ -596,7 +596,10 @@ paths:
 
         **COMPLETE** exactly when `unavailableChecks` is empty. `noMatch` is present exactly when the result is
         `COMPLETE` with no warnings. A component without a current (not superseded) KÜB source is reported as
-        `COMPONENT_SOURCE_MISSING`; its warning, if any, has `source: null`.
+        `COMPONENT_SOURCE_MISSING`, so the result is `INCOMPLETE`. A known warning on such a component is kept:
+        it has `source: null`, `sourceStatus: CURRENT_KUB_NOT_FOUND` and a `message` that says the current KÜB
+        was not found and the match was not confirmed by a source. A warning with `sourceStatus: CURRENT_KUB`
+        has its current KÜB in `source`.
 
         **Client rules.**
         - `medicationId` is a JSON string. Convert the lossless int64 id from the medication list to its
@@ -610,6 +613,8 @@ paths:
           text as approved.
         - Show the warnings of an `INCOMPLETE` result. Show the no-match message only when `noMatch` is not
           `null`. Explain every `unavailableChecks` entry to the user.
+        - Show each warning's `message`. Never present a warning with `sourceStatus: CURRENT_KUB_NOT_FOUND` as
+          source-confirmed; `componentVerification` is the reviewed ingredient field, not the source.
         - Native clients authenticate with `X-Auth-Token` and send no CSRF token. Web clients send the session
           cookie and `X-CSRF-TOKEN`. The patient is always the one of the session.
 
@@ -1069,7 +1074,7 @@ components:
       type: object
       additionalProperties: false
       required: [riskType, allergyIngredientId, componentIngredientId, ingredientName, matchBasis,
-        componentVerification, allergyRetired, source]
+        componentVerification, allergyRetired, source, sourceStatus, message]
       properties:
         riskType: {type: string, enum: [ACTIVE_INGREDIENT_ALLERGY]}
         allergyIngredientId: {$ref: '#/components/schemas/AssessmentId'}
@@ -1082,6 +1087,17 @@ components:
           oneOf:
             - {$ref: '#/components/schemas/AssessmentSource'}
             - {type: 'null'}
+        sourceStatus:
+          type: string
+          enum: [CURRENT_KUB, CURRENT_KUB_NOT_FOUND]
+          description: >-
+            `CURRENT_KUB` exactly when `source` is not null. `CURRENT_KUB_NOT_FOUND`: no current KÜB documents
+            this component; the match is not source-confirmed and the result is `INCOMPLETE` with
+            `COMPONENT_SOURCE_MISSING` for this component.
+        message:
+          type: string
+          description: Fixed Turkish text per `sourceStatus`; the `CURRENT_KUB_NOT_FOUND` text says that the
+            current KÜB was not found and the match was not confirmed by a source.
     AssessmentPair:
       type: object
       additionalProperties: false
@@ -1374,6 +1390,8 @@ components:
                 componentVerification: UNVERIFIED
                 allergyRetired: false
                 source: {sourceId: '31', documentType: KÜB, title: Sentetik KÜB, url: 'https://example.invalid/kub', section: '2'}
+                sourceStatus: CURRENT_KUB
+                message: Bu ürün, profilinizde alerji olarak kayıtlı bir etken maddeyi içeriyor. Bu etken madde, ürünün güncel KÜB (Kısa Ürün Bilgisi) belgesinde yer alıyor.
             unavailableChecks:
               - {code: PRODUCT_RECORD_NOT_VERIFIED, ingredientIds: [], pairs: []}
               - {code: COMPONENT_NOT_VERIFIED, ingredientIds: ['9'], pairs: []}

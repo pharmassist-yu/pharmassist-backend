@@ -21,6 +21,7 @@ import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.As
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.CheckCode;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.NoMatchBasis;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Reason;
+import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.SourceStatus;
 import com.pharmassist.backend.riskassessment.ActiveAllergyAssessmentResponse.Verification;
 
 /**
@@ -176,6 +177,38 @@ class ActiveAllergyAssessmentIntegrationTest {
 		var theirs = service().assess(new ActiveAllergyAssessmentRequest(product, true));
 		assertThat(theirs.warnings()).isEmpty();
 		assertThat(theirs.unavailableChecks()).extracting(c -> c.code()).containsExactly(CheckCode.ALLERGY_LIST_NOT_RECORDED);
+	}
+
+	/** PR #19 review, on the real catalog: the component's KÜB was superseded, so no current KÜB documents it. */
+	@Test
+	void supersededKubKeepsTheWarningButMarksItNotSourceConfirmed() {
+		long allergen = ingredient(null);
+		long product = product("VERIFIED", allergen);
+		approve(product, "record", "active_ingredients");
+		mapToSelf(allergen);
+		storage.activeAllergies(allergen);
+
+		var sourced = service().assess(new ActiveAllergyAssessmentRequest(product, true));
+		assertThat(sourced.assessmentStatus()).isEqualTo(AssessmentStatus.COMPLETE);
+		assertThat(sourced.warnings()).singleElement().satisfies(w -> {
+			assertThat(w.source().sourceId()).isEqualTo(Long.toString(kub));
+			assertThat(w.sourceStatus()).isEqualTo(SourceStatus.CURRENT_KUB);
+		});
+
+		jdbc.update("UPDATE source_document SET superseded_by_source_id=? WHERE source_id=?", source("SMPC_KUB"), kub);
+		var unsourced = service().assess(new ActiveAllergyAssessmentRequest(product, true));
+		assertThat(unsourced.assessmentStatus()).isEqualTo(AssessmentStatus.INCOMPLETE);
+		assertThat(unsourced.warnings()).singleElement().satisfies(w -> {
+			assertThat(w.componentIngredientId()).isEqualTo(Long.toString(allergen));
+			assertThat(w.source()).isNull();
+			assertThat(w.sourceStatus()).isEqualTo(SourceStatus.CURRENT_KUB_NOT_FOUND);
+			assertThat(w.message()).contains("kaynağı bulunamadı", "kaynakla doğrulanmadı");
+		});
+		assertThat(unsourced.unavailableChecks()).singleElement().satisfies(c -> {
+			assertThat(c.code()).isEqualTo(CheckCode.COMPONENT_SOURCE_MISSING);
+			assertThat(c.ingredientIds()).containsExactly(Long.toString(allergen));
+		});
+		assertThat(unsourced.noMatch()).isNull();
 	}
 
 	@Test
