@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: PharmAssist Patient Health Profile API
-  version: 0.3.0
-  summary: SCRUM-133 patient health profile
+  version: 0.4.0
+  summary: SCRUM-133 patient health profile and SCRUM-134 active ingredient allergy assessment
   description: |
     No query parameters. Read each section version from the full profile or the individual resource.
     On writes send the quoted section version in If-Match, including "0" for an untouched section.
@@ -13,6 +13,7 @@ info:
     edits when the account changes. Never persist profile responses in a shared cache.
     Discard late responses from the previous session, even if both accounts have the same
     section version. Treat int64 identifiers as lossless integers throughout JSON processing.
+    Exception: `assessActiveIngredientAllergy` sends and returns identifiers as decimal strings.
     The combined GET has no global version. Use the version of the section being changed.
     Every GET also supports implicit HEAD (same status and headers, no response body).
     After access checks, any nonempty GET or HEAD body (even whitespace or malformed JSON)
@@ -20,8 +21,10 @@ info:
     A zero-byte body is allowed. The earlier 8192-byte limit applies to HEAD (413), not GET.
     Do not send cache validators or expect 304. All successful responses use Cache-Control: no-store.
     JavaScript clients must parse and serialize int64 IDs losslessly, e.g. 9007199254740993.
-    Converting a rounded Number to BigInt cannot restore lost digits. Send JSON integers.
+    Converting a rounded Number to BigInt cannot restore lost digits. Send JSON integers, except
+    to `assessActiveIngredientAllergy`, which takes `medicationId` as a decimal string.
     PATCH is unsupported (405 after access and CSRF checks). Use the documented PUT operations.
+    The risk assessment path accepts only POST; see its operation for the 405 behavior.
     Section ETags are for write concurrency only. They cannot validate a cached response
     across accounts or detect a change in calculated age.
     A 500 PROFILE_INTERNAL_ERROR can indicate a failed integrity check. Do not replace the
@@ -58,7 +61,10 @@ info:
     **Account.** The account is always the one of the session. No profile request carries an account id
     in its path, query or body.
 
-    Except for HEAD, every documented error response carries `Cache-Control: no-store` and the `Error` body. HEAD retains no-store.
+    Except for HEAD, every documented error response carries `Cache-Control: no-store`. HEAD retains no-store.
+    Error bodies use the `Error` schema, with one exception: `assessActiveIngredientAllergy` answers 400, 415
+    and 500 with `AssessmentError` (the same `code`, `message` and `field`, plus `notice`), and its 503 is
+    either the assessment body or `Error`.
 servers:
   - url: /api/v1
     description: Same origin as the backend.
@@ -553,6 +559,80 @@ paths:
         '428': {$ref: '#/components/responses/ProfileError'}
         '500': {$ref: '#/components/responses/ProfileError'}
         '503': {$ref: '#/components/responses/ProfileError'}
+  /profile/risk-assessment/active-ingredient-allergy:
+    post:
+      operationId: assessActiveIngredientAllergy
+      summary: SCRUM-134 rule-based active ingredient allergy check for one confirmed product
+      description: |
+        Compares the signed-in patient's **active ingredient** allergy list with the active ingredients of one
+        catalog product, by catalog identity only. Excipients, interactions, equivalents, dose and
+        cross-reactivity are not checked. The result is informational and never a medical decision.
+
+        The access checks above apply unchanged; 401/403, 413 (see below) and the filter-level 503
+        `PROFILE_UNAVAILABLE` or `AUTH_UNAVAILABLE` are the shared `Error` bodies **without** a notice. Every
+        response produced by this operation (200, 400, 415, 500, 503) carries `notice`. The shared responses
+        are written before any assessment starts and keep the shared `Error` schema by team decision; they
+        carry neither an assessment result nor a notice. The notice text is a draft (`approved: false`) until
+        the team approves it.
+
+        **Body size.** A request body larger than 8192 bytes is refused by the shared body-limit filter, which
+        runs before the session check and before this operation's controller: `413 PAYLOAD_TOO_LARGE` with
+        the shared `Error` body and no `notice`. A body of 1025 to 8192 bytes reaches the controller and is
+        `400 INVALID_REQUEST` with the notice.
+
+        **Order.** Each step that answers ends the request:
+        1. Body: exactly `medicationId` (decimal string, `^[1-9][0-9]{0,17}$`) and `confirmed` (JSON boolean),
+           at most 1024 bytes, no query parameters; otherwise `400 INVALID_REQUEST`. No account id is accepted.
+        2. `confirmed: false` → `200 NOT_ASSESSED / NOT_CONFIRMED`. No catalog query, profile read or decryption.
+        3. Unknown or hidden product → `200 NOT_ASSESSED / PRODUCT_NOT_AVAILABLE`; both give the same body.
+        4. Catalog or profile not readable → `503 NOT_ASSESSED / CATALOG_UNAVAILABLE | PROFILE_UNAVAILABLE`.
+        5. Otherwise `200 COMPLETE` or `200 INCOMPLETE`.
+
+        **Pairs.** Every (allergy, component) pair is classified: same ingredient id → warning (moiety data is
+        not consulted); either moiety empty, or a chained moiety → `MOIETY_MAPPING_MISSING`; same or
+        cross-referenced moiety → `MOIETY_MATCH_NOT_EVALUATED`; both moieties known and different → no effect.
+        An empty `moiety_ingredient_id` is unknown: the system cannot tell a parent molecule from an unmapped
+        entry. One unresolved pair makes the result `INCOMPLETE`; it never removes a warning.
+
+        **COMPLETE** exactly when `unavailableChecks` is empty. `noMatch` is present exactly when the result is
+        `COMPLETE` with no warnings. A component without a current (not superseded) KÜB source is reported as
+        `COMPONENT_SOURCE_MISSING`; its warning, if any, has `source: null`.
+
+        **Client rules.**
+        - `medicationId` is a JSON string. Convert the lossless int64 id from the medication list to its
+          decimal string, never through a rounded Number. A JSON number is `400 INVALID_REQUEST`.
+        - `medicationId` has at most 18 digits. A value above 999999999999999999 is `400 INVALID_REQUEST`,
+          the same limit as the medication details API.
+        - `confirmed` is a required JSON boolean. Missing, `null` or a string is `400 INVALID_REQUEST`.
+        - Parse errors by `code`; `message` is fixed text and `field` names the rejected field or is `null`.
+          There is no `error` field.
+        - Render `notice.text` from each response. While `notice.approved` is `false`, do not present the
+          text as approved.
+        - Show the warnings of an `INCOMPLETE` result. Show the no-match message only when `noMatch` is not
+          `null`. Explain every `unavailableChecks` entry to the user.
+        - Native clients authenticate with `X-Auth-Token` and send no CSRF token. Web clients send the session
+          cookie and `X-CSRF-TOKEN`. The patient is always the one of the session.
+
+        **Other methods.** Only POST is defined. GET, PUT, PATCH and DELETE return `405` with `Allow: POST`
+        after the access checks; web PUT, PATCH and DELETE without a valid CSRF token get `403 CSRF_INVALID`
+        first. The 405 body is not part of this contract.
+      parameters:
+        - {$ref: '#/components/parameters/Csrf'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ActiveAllergyAssessmentInput'}
+            example: {medicationId: '12', confirmed: true}
+      responses:
+        '200': {$ref: '#/components/responses/ActiveAllergyAssessment'}
+        '400': {$ref: '#/components/responses/AssessmentError'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/ProfileError'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/AssessmentError'}
+        '500': {$ref: '#/components/responses/AssessmentError'}
+        '503': {$ref: '#/components/responses/ActiveAllergyAssessmentUnavailable'}
 components:
   parameters:
     EntryId:
@@ -920,6 +1000,181 @@ components:
         field:
           type: [string, 'null']
           description: The offending request field for input validation errors; otherwise `null`.
+    ActiveAllergyAssessmentInput:
+      type: object
+      additionalProperties: false
+      required: [medicationId, confirmed]
+      properties:
+        medicationId:
+          type: string
+          pattern: '^[1-9][0-9]{0,17}$'
+          description: |
+            Catalog product id as a decimal string. A JSON number is rejected. Clients convert the
+            lossless int64 id from the medication list to this string.
+        confirmed:
+          type: boolean
+          description: The patient confirmed the product identity. It does not replace catalog verification.
+    AssessmentNotice:
+      type: object
+      additionalProperties: false
+      required: [code, version, approved, text]
+      properties:
+        code: {type: string, enum: [INFORMATIONAL_USE_ONLY]}
+        version: {type: string}
+        approved:
+          type: boolean
+          description: '`false` while the wording is a draft that the team has not approved.'
+        text:
+          type: string
+          description: Render the text of each response; do not store or hard-code it.
+    AssessmentErrorCode:
+      type: string
+      enum: [INVALID_REQUEST, UNSUPPORTED_MEDIA_TYPE, INTERNAL_ERROR]
+    AssessmentError:
+      type: object
+      additionalProperties: false
+      required: [code, message, field, notice]
+      properties:
+        code: {$ref: '#/components/schemas/AssessmentErrorCode'}
+        message: {type: string}
+        field:
+          type: [string, 'null']
+          enum: [medicationId, confirmed, null]
+        notice: {$ref: '#/components/schemas/AssessmentNotice'}
+    AssessmentId:
+      type: string
+      pattern: '^[1-9][0-9]{0,18}$'
+    AssessmentVerification:
+      type: string
+      enum: [VERIFIED, UNVERIFIED]
+    AssessmentMedication:
+      type: object
+      additionalProperties: false
+      required: [id, name, catalogStatus]
+      properties:
+        id: {$ref: '#/components/schemas/AssessmentId'}
+        name: {type: string}
+        catalogStatus: {$ref: '#/components/schemas/AssessmentVerification'}
+    AssessmentSource:
+      type: object
+      additionalProperties: false
+      required: [sourceId, documentType, title, url, section]
+      properties:
+        sourceId: {$ref: '#/components/schemas/AssessmentId'}
+        documentType: {type: string, enum: [KÜB]}
+        title: {type: string}
+        url: {type: string}
+        section: {type: string}
+    AssessmentWarning:
+      type: object
+      additionalProperties: false
+      required: [riskType, allergyIngredientId, componentIngredientId, ingredientName, matchBasis,
+        componentVerification, allergyRetired, source]
+      properties:
+        riskType: {type: string, enum: [ACTIVE_INGREDIENT_ALLERGY]}
+        allergyIngredientId: {$ref: '#/components/schemas/AssessmentId'}
+        componentIngredientId: {$ref: '#/components/schemas/AssessmentId'}
+        ingredientName: {type: string}
+        matchBasis: {type: string, enum: [SAME_INGREDIENT]}
+        componentVerification: {$ref: '#/components/schemas/AssessmentVerification'}
+        allergyRetired: {type: boolean}
+        source:
+          oneOf:
+            - {$ref: '#/components/schemas/AssessmentSource'}
+            - {type: 'null'}
+    AssessmentPair:
+      type: object
+      additionalProperties: false
+      required: [allergyIngredientId, componentIngredientId]
+      properties:
+        allergyIngredientId: {$ref: '#/components/schemas/AssessmentId'}
+        componentIngredientId: {$ref: '#/components/schemas/AssessmentId'}
+    AssessmentUnavailableCheck:
+      type: object
+      additionalProperties: false
+      required: [code, ingredientIds, pairs]
+      properties:
+        code:
+          type: string
+          enum: [PRODUCT_RECORD_NOT_VERIFIED, COMPONENT_NOT_VERIFIED, COMPONENT_SOURCE_MISSING, NO_COMPONENTS,
+            ALLERGY_LIST_NOT_RECORDED, ALLERGY_REFERENCE_UNKNOWN, MOIETY_MAPPING_MISSING,
+            MOIETY_MATCH_NOT_EVALUATED]
+        ingredientIds:
+          type: array
+          items: {$ref: '#/components/schemas/AssessmentId'}
+        pairs:
+          type: array
+          description: Filled only for the MOIETY_* codes; ordered by component, then allergy id.
+          items: {$ref: '#/components/schemas/AssessmentPair'}
+    AssessmentCheckedComponent:
+      type: object
+      additionalProperties: false
+      required: [ingredientId, name, verification, sourceId]
+      properties:
+        ingredientId: {$ref: '#/components/schemas/AssessmentId'}
+        name: {type: string}
+        verification: {$ref: '#/components/schemas/AssessmentVerification'}
+        sourceId:
+          oneOf:
+            - {$ref: '#/components/schemas/AssessmentId'}
+            - {type: 'null'}
+    AssessmentCheckedScope:
+      type: object
+      additionalProperties: false
+      required: [datasetVersionId, allergyListStatus, checkedAllergyIngredientIds, checkedComponents, matchBasis,
+        notChecked]
+      properties:
+        datasetVersionId:
+          $ref: '#/components/schemas/AssessmentId'
+        allergyListStatus: {type: string, enum: [NOT_RECORDED, NONE_REPORTED, PRESENT]}
+        checkedAllergyIngredientIds:
+          type: array
+          items: {$ref: '#/components/schemas/AssessmentId'}
+        checkedComponents:
+          type: array
+          items: {$ref: '#/components/schemas/AssessmentCheckedComponent'}
+        matchBasis:
+          type: array
+          items: {type: string, enum: [SAME_INGREDIENT]}
+        notChecked:
+          type: array
+          items: {type: string, enum: [EXCIPIENTS, INTERACTIONS, EQUIVALENTS, DOSE, CROSS_REACTIVITY]}
+    AssessmentNoMatch:
+      type: object
+      additionalProperties: false
+      required: [basis, message]
+      properties:
+        basis: {type: string, enum: [NO_MATCHING_INGREDIENT, NONE_REPORTED]}
+        message: {type: string}
+    ActiveAllergyAssessment:
+      type: object
+      additionalProperties: false
+      required: [assessmentStatus, reason, medication, warnings, unavailableChecks, checkedScope, noMatch, notice]
+      properties:
+        assessmentStatus: {type: string, enum: [COMPLETE, INCOMPLETE, NOT_ASSESSED]}
+        reason:
+          type: [string, 'null']
+          enum: [NOT_CONFIRMED, PRODUCT_NOT_AVAILABLE, PROFILE_UNAVAILABLE, CATALOG_UNAVAILABLE, null]
+          description: Set exactly when the status is NOT_ASSESSED.
+        medication:
+          oneOf:
+            - {$ref: '#/components/schemas/AssessmentMedication'}
+            - {type: 'null'}
+        warnings:
+          type: array
+          items: {$ref: '#/components/schemas/AssessmentWarning'}
+        unavailableChecks:
+          type: array
+          items: {$ref: '#/components/schemas/AssessmentUnavailableCheck'}
+        checkedScope:
+          oneOf:
+            - {$ref: '#/components/schemas/AssessmentCheckedScope'}
+            - {type: 'null'}
+        noMatch:
+          oneOf:
+            - {$ref: '#/components/schemas/AssessmentNoMatch'}
+            - {type: 'null'}
+        notice: {$ref: '#/components/schemas/AssessmentNotice'}
   responses:
     ProfileError:
       description: Request rejected or profile unavailable. The code identifies the reason.
@@ -1097,3 +1352,73 @@ components:
             code: PAYLOAD_TOO_LARGE
             message: İstek gövdesi çok büyük.
             field: null
+    ActiveAllergyAssessment:
+      description: |
+        Assessment result: `COMPLETE`, `INCOMPLETE`, or `NOT_ASSESSED` with reason `NOT_CONFIRMED` or
+        `PRODUCT_NOT_AVAILABLE`. All values in the example are synthetic.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ActiveAllergyAssessment'}
+          example:
+            assessmentStatus: INCOMPLETE
+            reason: null
+            medication: {id: '12', name: Sentetik Ürün, catalogStatus: UNVERIFIED}
+            warnings:
+              - riskType: ACTIVE_INGREDIENT_ALLERGY
+                allergyIngredientId: '9'
+                componentIngredientId: '9'
+                ingredientName: sentetik madde
+                matchBasis: SAME_INGREDIENT
+                componentVerification: UNVERIFIED
+                allergyRetired: false
+                source: {sourceId: '31', documentType: KÜB, title: Sentetik KÜB, url: 'https://example.invalid/kub', section: '2'}
+            unavailableChecks:
+              - {code: PRODUCT_RECORD_NOT_VERIFIED, ingredientIds: [], pairs: []}
+              - {code: COMPONENT_NOT_VERIFIED, ingredientIds: ['9'], pairs: []}
+            checkedScope:
+              datasetVersionId: '1'
+              allergyListStatus: PRESENT
+              checkedAllergyIngredientIds: ['9']
+              checkedComponents:
+                - {ingredientId: '9', name: sentetik madde, verification: UNVERIFIED, sourceId: '31'}
+              matchBasis: [SAME_INGREDIENT]
+              notChecked: [EXCIPIENTS, INTERACTIONS, EQUIVALENTS, DOSE, CROSS_REACTIVITY]
+            noMatch: null
+            notice: {code: INFORMATIONAL_USE_ONLY, version: draft-1, approved: false, text: '…'}
+    ActiveAllergyAssessmentUnavailable:
+      description: |
+        `NOT_ASSESSED` with reason `CATALOG_UNAVAILABLE` or `PROFILE_UNAVAILABLE` (assessment body with notice).
+        The shared access filter can also answer 503 `PROFILE_UNAVAILABLE` or `AUTH_UNAVAILABLE` with the
+        `Error` body before this operation runs; that body has no notice.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - {$ref: '#/components/schemas/ActiveAllergyAssessment'}
+              - {$ref: '#/components/schemas/Error'}
+          example:
+            assessmentStatus: NOT_ASSESSED
+            reason: CATALOG_UNAVAILABLE
+            medication: null
+            warnings: []
+            unavailableChecks: []
+            checkedScope: null
+            noMatch: null
+            notice: {code: INFORMATIONAL_USE_ONLY, version: draft-1, approved: false, text: '…'}
+    AssessmentError:
+      description: |
+        `INVALID_REQUEST` (400), `UNSUPPORTED_MEDIA_TYPE` (415) or `INTERNAL_ERROR` (500), with the notice.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/AssessmentError'}
+          example:
+            code: INVALID_REQUEST
+            message: İstek geçersiz.
+            field: medicationId
+            notice: {code: INFORMATIONAL_USE_ONLY, version: draft-1, approved: false, text: '…'}

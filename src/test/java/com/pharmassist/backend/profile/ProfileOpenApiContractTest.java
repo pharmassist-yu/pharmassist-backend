@@ -74,7 +74,9 @@ class ProfileOpenApiContractTest {
 		var spec = spec();
 		assertThat(at(spec, "servers").toString()).contains("/api/v1");
 		Map<?, ?> paths = (Map<?, ?>) spec.get("paths");
-		assertThat(paths.size()).isEqualTo(18);
+		assertThat(paths.size()).isEqualTo(19);
+		assertThat(at(spec, "paths", "/profile/risk-assessment/active-ingredient-allergy", "post", "responses", "200"))
+				.isNotNull();
 		for (String section : List.of("conditions", "allergies/active", "allergies/excipient", "medications")) {
 			String path = "/profile/" + section;
 			assertThat(at(spec, "paths", path, "get", "responses", "200")).isNotNull();

@@ -65,6 +65,9 @@ class SecurityConfiguration {
 						// Let MVC return 405 only on known profile paths. The entry segment also matches /status.
 						.requestMatchers(HttpMethod.PATCH, ProfileEndpoints.readPaths()).hasRole("PATIENT")
 						.requestMatchers(HttpMethod.PATCH, ProfileEndpoints.listPaths("/{entryId}")).hasRole("PATIENT")
+						// SCRUM-134: POST is the operation; other methods reach MVC only to answer 405. CSRF still
+						// applies to every state-changing method.
+						.requestMatchers(ProfileEndpoints.ACTIVE_ALLERGY_ASSESSMENT).hasRole("PATIENT")
 						.anyRequest().denyAll());
 		return http.build();
 	}

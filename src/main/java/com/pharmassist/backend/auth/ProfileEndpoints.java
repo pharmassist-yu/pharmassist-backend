@@ -14,6 +14,8 @@ public final class ProfileEndpoints {
 	public static final String BASE = "/api/v1/profile";
 	/** Every profile path, {@link #BASE} included. */
 	public static final String ALL = BASE + "/**";
+	/** SCRUM-134 rule-based active ingredient allergy assessment; POST only, other methods answer 405. */
+	public static final String ACTIVE_ALLERGY_ASSESSMENT = BASE + "/risk-assessment/active-ingredient-allergy";
 	private static final RequestMatcher REGISTRATION = pathPattern(AuthEndpoints.TCKN);
 
 	static String[] lists() {
