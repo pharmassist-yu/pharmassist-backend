@@ -221,7 +221,8 @@ const NOT_EXPOSED = [401, 403, 404];
 // An allowed preflight must be a successful response that carries the expected header: a 4xx/5xx
 // with the header must not pass.
 const corsAllowed = (res) => res.ok && res.status >= 200 && res.status < 300 && res.headers['access-control-allow-origin'] === ALLOWED_ORIGIN;
-const corsDenied = (res) => res.ok && res.status === 403 && !res.headers['access-control-allow-origin'];
+const corsDenied = (res) => res.ok && res.status === 403 && !res.headers['access-control-allow-origin']
+  && res.headers['access-control-allow-credentials'] !== 'true';
 
 const SECRET_PATTERNS = [
   /jdbc:/i, /DB_(URL|USERNAME|PASSWORD|TRUSTSTORE)/i, /password/i, /truststore/i, /mysql\.database\.azure\.com/i,
@@ -293,8 +294,18 @@ async function main() {
     check('S8', `CORS preflight denied for ${origin}`, corsDenied(denied),
       'HTTP 403 and no Access-Control-Allow-Origin header', `${describe(denied)} allow-origin=${denied.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
   }
-  const wildcard = captured.filter((r) => r.headers?.['access-control-allow-origin'] === '*' || r.headers?.['access-control-allow-credentials'] === 'true');
-  check('S9', 'No wildcard origin and no credentialed CORS in any response', wildcard.length === 0, 'none', wildcard.map((r) => r.label).join(', ') || 'none', '7,8');
+  // S9: credentialed CORS is allowed (SCRUM-128), but only for the exact approved origin. A wildcard origin,
+  // or Allow-Credentials: true on a response that does not echo exactly the approved origin, is a failure.
+  const badCors = captured.filter((r) => {
+    const origin = r.headers?.['access-control-allow-origin'];
+    return origin === '*' || (r.headers?.['access-control-allow-credentials'] === 'true' && origin !== ALLOWED_ORIGIN);
+  });
+  check('S9', 'No wildcard origin; Allow-Credentials only together with the exact approved origin', badCors.length === 0,
+    'no `*` origin, and Access-Control-Allow-Credentials: true only on responses with Access-Control-Allow-Origin equal to the approved origin',
+    badCors.map((r) => r.label).join(', ') || 'none', '7,8');
+  record('S9b', 'Credentialed CORS and Vary on the allowed preflight (observation)', 'OBS',
+    'Allow-Credentials: true and Vary: Origin when credentialed CORS is enabled',
+    `allow-credentials=${allowed.headers?.['access-control-allow-credentials'] ?? 'absent'} vary=${allowed.headers?.vary ?? 'absent'}`, '7');
 
   // S10 actuator lock-down
   for (const p of ['/actuator/env', '/actuator/configprops', '/actuator/beans', '/actuator/heapdump', '/actuator/info', '/actuator/mappings', '/actuator/metrics', '/actuator/loggers']) {
