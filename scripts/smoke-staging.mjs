@@ -99,9 +99,42 @@ function json(res) {
 // Evidence, samples and the report must never hold raw response text: a server error or a validation
 // message can echo what was sent. Only these fields are kept, strings are capped and masked, and
 // anything else (message, url, unknown fields, non-JSON bodies) is dropped.
-const SAFE_KEYS = new Set(['status', 'groups', 'code', 'parameter', 'reason', 'field', 'id', 'name', 'strength',
+const SAFE_KEYS = new Set(['status', 'groups', 'id', 'name', 'strength',
   'pharmaceuticalForm', 'verificationStatus', 'totalCount', 'items', 'activeIngredients', 'sources', 'tags',
   'overview', 'fieldVerification']);
+
+// Error responses (HTTP >= 400) are reduced to the status plus code, parameter and reason, and each of
+// those is kept only when it is a value the backend contract defines (search and details controllers,
+// AuthError). Any other value is replaced by a fixed phrase, so a server that echoes input into an error
+// cannot put it into the evidence. A body that is not a JSON object is recorded by type and size only.
+const KNOWN_ERROR = {
+  code: new Set(['INVALID_QUERY', 'INVALID_FILTER', 'INVALID_SORT_BY', 'INVALID_PARAMETER', 'INVALID_MEDICATION_ID',
+    'MEDICATION_NOT_FOUND', 'SEARCH_UNAVAILABLE', 'DETAILS_UNAVAILABLE', 'UNAUTHENTICATED', 'FORBIDDEN', 'CSRF_INVALID',
+    'INTERNAL_ERROR']),
+  parameter: new Set(['query', 'filter', 'sortBy', 'id', 'parameters']),
+  reason: new Set(['empty', 'invalid-chars', 'too-long', 'digits-only', 'too-short', 'unsupported',
+    'unsupported-or-repeated', 'invalid', 'not-found']),
+};
+const UNEXPECTED = '[unexpected value]';
+
+function bodyKind(res, parsed) {
+  const bytes = Buffer.byteLength(res.body ?? '', 'utf8');
+  if (parsed === undefined) return `non-JSON body (${bytes} bytes)`;
+  if (parsed === null) return `JSON null (${bytes} bytes)`;
+  if (Array.isArray(parsed)) return `JSON array (${bytes} bytes)`;
+  return `JSON ${typeof parsed} (${bytes} bytes)`;
+}
+
+function safeError(res, parsed) {
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { status: res.status, body: bodyKind(res, parsed) };
+  const out = { status: res.status };
+  for (const key of Object.keys(KNOWN_ERROR)) {
+    if (!(key in parsed)) continue;
+    const v = parsed[key];
+    out[key] = v === null ? null : typeof v === 'string' && KNOWN_ERROR[key].has(v) ? v : UNEXPECTED;
+  }
+  return out;
+}
 
 function maskText(text) {
   let out = String(text).slice(0, 80);
@@ -124,7 +157,8 @@ function safeValue(value, depth = 0) {
 function brief(res) {
   if (!res?.ok) return 'no response';
   const parsed = json(res);
-  if (parsed === undefined) return `non-JSON body (${(res.body ?? '').length} bytes)`;
+  if (res.status >= 400) return JSON.stringify(safeError(res, parsed));
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return bodyKind(res, parsed);
   return JSON.stringify(safeValue(parsed)).slice(0, 300);
 }
 
