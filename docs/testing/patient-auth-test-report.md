@@ -86,19 +86,3 @@ Nothing has been filed in JIRA.
 - Severity suggestion: medium (the session still expires after 30 minutes idle; shared devices are the concern).
 - Retest: after a fix, log in with a fresh account on a phone-size emulator and confirm logout is reachable from home and from the TCKN screen.
 
-## 5. What you need to run on PUTERCAT
-```powershell
-cd C:\Users\yanki\pharmassist\pharmassist-backend
-git fetch origin; git pull   # on the branch you use; main is a25374d
-# Docker Desktop running; real Base64 values for the three keys in .env
-scripts\verify-privilege-separation.ps1 -RunMaven -DataRepository C:\Users\yanki\pharmassist\pharmassist-data
-# or, with the fixture already up:
-.\mvnw test -Dtest="com.pharmassist.backend.auth.*"
-```
-Result on `main` 6dd84cc: see section 0 (1335 tests, 0 failures); read "Needs run" in section 2 as passed.
-
-## 6. Retest notes
-- Re-pull both repos before each run: backend #22 (SCRUM-148) and client #24/#25 are open.
-- Use fresh synthetic emails (`p37c-<n>@example.invalid`); clear `auth_rate_limit` on the local DB between lockout runs.
-- To age a session: `UPDATE auth_session_activity SET last_activity_at = UTC_TIMESTAMP(6) - INTERVAL 30 MINUTE WHERE …` (local DB only).
-- Evidence must not contain real emails, passwords, cookies, session IDs, TCKNs or IPs.
