@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -59,7 +60,7 @@ import com.pharmassist.backend.auth.UserAccountRepository.Account;
  * native transport, mixed-transport rejection, input validation and error bodies. No database is needed.
  */
 @WebMvcTest(AuthController.class)
-@Import({ AuthSecurityTestSupport.class, ClientAddress.class })
+@Import({ AuthSecurityTestSupport.class, ClientAddress.class, com.pharmassist.backend.config.CorsConfig.class })
 class AuthControllerHttpTest {
 
 	private static final String REGISTRATION = """
@@ -82,6 +83,37 @@ class AuthControllerHttpTest {
 	/** The session lookup mock from {@link AuthSecurityTestSupport}; shared, so tests that stub it reset it. */
 	@Autowired
 	AuthSessionRepository sessions;
+
+	private static final String WEB_ORIGIN = "http://localhost:8081";
+
+	@Test
+	void mePreflightAllowsCredentialsForConfiguredOrigin() throws Exception {
+		mvc.perform(options(AuthEndpoints.ME)
+				.header(HttpHeaders.ORIGIN, WEB_ORIGIN)
+				.header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "GET"))
+			.andExpect(status().is2xxSuccessful())
+			.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, WEB_ORIGIN))
+			.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"));
+	}
+
+	@Test
+	void anonymousMeRetainsCorsHeadersOnUnauthorizedResponse() throws Exception {
+		mvc.perform(get(AuthEndpoints.ME)
+				.header(HttpHeaders.ORIGIN, WEB_ORIGIN))
+			.andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
+			.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, WEB_ORIGIN))
+			.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"));
+	}
+
+	@Test
+	void untrustedOriginCannotReadMe() throws Exception {
+		mvc.perform(get(AuthEndpoints.ME)
+				.header(HttpHeaders.ORIGIN, "https://untrusted.invalid"))
+			.andExpect(status().isForbidden())
+			.andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
+			.andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
+	}
 
 	@Test
 	void webRegistrationWithCsrfCreatesAPatientAndNoSession() throws Exception {

@@ -8,6 +8,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.ProviderNotFoundException;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
@@ -36,8 +37,9 @@ class SecurityConfiguration {
 			Clock authenticationClock, CsrfTokenRepository csrfTokenRepository,
 			SecurityContextRepository securityContextRepository,
 			TcknRepository tcknRepository) throws Exception {
-		http.csrf(csrf -> csrf.csrfTokenRepository(csrfTokenRepository)
-				.requireCsrfProtectionMatcher(AuthEndpoints::requiresCsrf))
+		http.cors(Customizer.withDefaults())
+				.csrf(csrf -> csrf.csrfTokenRepository(csrfTokenRepository)
+						.requireCsrfProtectionMatcher(AuthEndpoints::requiresCsrf))
 				.securityContext(context -> context.securityContextRepository(securityContextRepository))
 				.requestCache(cache -> cache.disable())
 				.formLogin(form -> form.disable())
