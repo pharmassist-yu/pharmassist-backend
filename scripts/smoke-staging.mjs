@@ -8,11 +8,17 @@
 //   node scripts/smoke-staging.mjs [--base-url https://...] [--origin https://pharmassist.invalid]
 //        [--sample-query parol] [--evidence-dir D:\path\outside\repo] [--timeout 120]
 //        [--report docs/testing/staging-smoke-test-report.md] [--render-commit 0a1a01d]
-//        [--flyway-validated 5] [--run-type cold|warm]
+//        [--flyway-validated 10] [--run-type cold|warm]
+//        [--denied-origin https://a.example,https://b.example] [--redacted-samples]
+//        [--previous <evidence.json from an earlier run>]
 //
 // --report writes the filled-in smoke test report (environment, results, defect candidates and the
 // readiness assessment). Render commit and the Flyway log line cannot be read over HTTP: pass them
 // as options, or the report marks them "to fill in".
+//
+// SCRUM-148 additions: --denied-origin (comma-separated, default includes the old placeholder
+// https://pharmassist.invalid), per-check latency, --redacted-samples (short masked body excerpts
+// written to --evidence-dir), and --previous (adds a before/after table to the report).
 //
 // Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = usage error.
 // Statuses: PASS, FAIL, SKIP (could not be evaluated), OBS (observation only, never fails the run).
@@ -29,6 +35,11 @@ const ALLOWED_ORIGIN = args.origin ?? 'https://pharmassist.invalid';
 const SAMPLE_QUERY = args['sample-query'] ?? 'parol';
 const WARMUP_SECONDS = Number(args.timeout ?? 120);
 const EVIDENCE_DIR = args['evidence-dir'];
+const DENIED_ORIGINS = (args['denied-origin'] ?? 'https://evil.example,http://localhost:8081,https://pharmassist.invalid')
+  .split(',').map((o) => o.trim()).filter((o) => o && o !== ALLOWED_ORIGIN);
+const SAMPLES = Object.hasOwn(args, 'redacted-samples');
+const sampleStore = {};
+let lastMs;
 const url = new URL(BASE);
 const isHttps = url.protocol === 'https:';
 
@@ -44,7 +55,12 @@ function parseArgs(argv) {
       console.error(`Unexpected argument: ${argv[i]}`);
       process.exit(2);
     }
-    out[argv[i].slice(2)] = argv[i + 1];
+    const key = argv[i].slice(2);
+    if (key === 'redacted-samples') {
+      out[key] = 'true';
+      continue;
+    }
+    out[key] = argv[i + 1];
     i += 1;
   }
   return out;
@@ -65,6 +81,7 @@ function request(method, pathAndQuery, { headers = {}, timeoutMs = 30000, base =
           const body = Buffer.concat(chunks).toString('utf8');
           const out = { ok: true, status: res.statusCode, headers: res.headers, body, ms: Math.round(performance.now() - started), label: `${method} ${pathAndQuery}` };
           captured.push(out);
+          lastMs = out.ms;
           resolve(out);
         });
       },
@@ -79,8 +96,15 @@ function json(res) {
   try { return JSON.parse(res.body); } catch { return undefined; }
 }
 
+function sample(name, res) {
+  if (!SAMPLES || !res?.ok) return;
+  let text = (res.body ?? '').slice(0, 300);
+  for (const re of SECRET_PATTERNS) text = text.replace(new RegExp(re.source, `${re.flags.replace('g', '')}g`), '[REDACTED]');
+  sampleStore[name] = { status: res.status, ms: res.ms, body: text };
+}
+
 function record(id, title, status, expected, actual, ac = '') {
-  results.push({ id, title, status, expected, actual, ac, at: new Date().toISOString() });
+  results.push({ id, title, status, expected, actual, ac, ms: lastMs, at: new Date().toISOString() });
   console.log(`${status.padEnd(4)} ${id.padEnd(4)} ${title}${status === 'PASS' ? '' : `\n         expected: ${expected}\n         actual:   ${actual}`}`);
 }
 
@@ -129,6 +153,8 @@ function tlsLegacyRejected() {
   });
 }
 
+const NOT_EXPOSED = [401, 403, 404];
+
 const SECRET_PATTERNS = [
   /jdbc:/i, /DB_(URL|USERNAME|PASSWORD|TRUSTSTORE)/i, /password/i, /truststore/i, /mysql\.database\.azure\.com/i,
   /pharmassist_(app|migrator)/i, /\bat (com|org|java)\.[\w.$]+\(/, /"trace"\s*:/, /"exception"\s*:/,
@@ -136,7 +162,7 @@ const SECRET_PATTERNS = [
 ];
 
 async function main() {
-  console.log(`P-40b staging smoke test\nBase URL: ${BASE}\nCORS origin under test: ${ALLOWED_ORIGIN}\nStarted: ${new Date().toISOString()}\n`);
+  console.log(`Staging smoke test\nBase URL: ${BASE}\nCORS origin under test: ${ALLOWED_ORIGIN}\nMust be rejected: ${DENIED_ORIGINS.join(', ')}\nStarted: ${new Date().toISOString()}\n`);
 
   // S1 warm-up / cold start
   const warm = await warmUp();
@@ -153,8 +179,11 @@ async function main() {
   check('S2', 'GET /api/ping', ping.ok && ping.status === 200 && json(ping)?.status === 'ok' && /application\/json/.test(ping.headers['content-type'] ?? ''),
     '200, {"status":"ok"}, application/json', `${describe(ping)} body=${ping.body?.slice(0, 80)}`, '2,3');
 
+  sample('ping', ping);
+
   // S3 health
   const health = await request('GET', '/actuator/health');
+  sample('health', health);
   const healthBody = json(health);
   check('S3', 'GET /actuator/health', health.ok && health.status === 200 && healthBody?.status === 'UP' && Object.keys(healthBody).every((k) => ['status', 'groups'].includes(k)),
     '200, status UP, no components/details (a `groups` list is allowed)', `${describe(health)} body=${health.body?.slice(0, 120)}`, '4,8');
@@ -191,7 +220,7 @@ async function main() {
   const allowed = await preflight(ALLOWED_ORIGIN);
   check('S7', 'CORS preflight allowed for the configured origin', allowed.ok && allowed.headers['access-control-allow-origin'] === ALLOWED_ORIGIN,
     `Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(allowed)} allow-origin=${allowed.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
-  for (const origin of ['https://evil.example', 'http://localhost:8081']) {
+  for (const origin of DENIED_ORIGINS) {
     const denied = await preflight(origin);
     check('S8', `CORS preflight denied for ${origin}`, denied.ok && !denied.headers['access-control-allow-origin'],
       'no Access-Control-Allow-Origin header (Spring answers 403)', `${describe(denied)} allow-origin=${denied.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
@@ -202,16 +231,17 @@ async function main() {
   // S10 actuator lock-down
   for (const p of ['/actuator/env', '/actuator/configprops', '/actuator/beans', '/actuator/heapdump', '/actuator/info', '/actuator/mappings', '/actuator/metrics', '/actuator/loggers']) {
     const r = await request('GET', p);
-    check('S10', `${p} not exposed`, r.ok && r.status === 404, '404', describe(r), '8');
+    check('S10', `${p} not exposed`, r.ok && NOT_EXPOSED.includes(r.status) && !SECRET_PATTERNS.some((re) => re.test(r.body)), '401, 403 or 404 (Spring Security denyAll answers 401 since SCRUM-132), no leaking body', describe(r), '8');
   }
   const index = await request('GET', '/actuator');
   const indexLinks = Object.keys(json(index)?._links ?? {}).filter((k) => k !== 'self');
-  check('S10', '/actuator index lists only health', index.ok && (index.status === 404 || (index.status === 200 && indexLinks.every((k) => k.startsWith('health')))),
-    '404, or 200 listing only health', `${describe(index)} links=${indexLinks.join(',') || 'none'}`, '8');
+  check('S10', '/actuator index lists only health', index.ok && (NOT_EXPOSED.includes(index.status) || (index.status === 200 && indexLinks.every((k) => k.startsWith('health')))),
+    '401/403/404, or 200 listing only health', `${describe(index)} links=${indexLinks.join(',') || 'none'}`, '8');
 
   // S11 error bodies
   for (const p of ['/does-not-exist', '/api/medications/abc']) {
     const r = await request('GET', p);
+    sample(`error ${p}`, r);
     check('S11', `Error response for ${p} leaks nothing`, r.ok && r.status >= 400 && r.status < 500 && !SECRET_PATTERNS.some((re) => re.test(r.body)),
       '4xx without stack trace, SQL, JDBC or host details', `${describe(r)} body=${r.body?.slice(0, 120)}`, '8');
   }
@@ -263,17 +293,20 @@ async function medicationChecks(emptySearch) {
   await expect400('M5', 'Details with id 0', '/api/medications/0', 'INVALID_MEDICATION_ID');
   await expect400('M5', 'Details with 19-digit id', '/api/medications/1234567890123456789', 'INVALID_MEDICATION_ID');
   const missing = await request('GET', '/api/medications/999999999');
+  sample('details unknown id', missing);
   check('M6', 'Details for unknown id', missing.ok && missing.status === 404 && json(missing)?.code === 'MEDICATION_NOT_FOUND',
     '404 MEDICATION_NOT_FOUND', `${describe(missing)} body=${missing.body?.slice(0, 120)}`, '6');
 
   const hit = await request('GET', `/api/medications/search?query=${encodeURIComponent(SAMPLE_QUERY)}`);
   const hb = json(hit);
+  sample('search hit', hit);
   if (hit.ok && hit.status === 200 && Array.isArray(hb?.items) && hb.items.length > 0) {
     const item = hb.items[0];
     check('M7', `Search for "${SAMPLE_QUERY}" returns data`, typeof item.id === 'string' && typeof item.name === 'string' && (item.strength === undefined || typeof item.strength === 'string'),
       '200, >=1 item, string id and name, strength absent or string', `${describe(hit)} first=${JSON.stringify(item).slice(0, 140)}`, '6');
     const det = await request('GET', `/api/medications/${item.id}`);
     const d = json(det);
+    sample('details of first hit', det);
     check('M8', 'Details for an id returned by search', det.ok && det.status === 200 && d?.id === item.id && 'verificationStatus' in (d ?? {}) && d.overview === null
       && Array.isArray(d.tags) && (d.sources ?? []).every((s) => s.verificationStatus === 'unverified'),
       '200, same id, verificationStatus present, clinical fields null, sources unverified', `${describe(det)} body=${det.body?.slice(0, 140)}`, '6');
@@ -300,6 +333,11 @@ function finish() {
     // Evidence holds check results only, never raw response bodies or headers.
     fs.writeFileSync(file, JSON.stringify({ baseUrl: BASE, origin: ALLOWED_ORIGIN, finishedAt: new Date().toISOString(), results }, null, 2));
     console.log(`Evidence written to ${file}`);
+    if (SAMPLES) {
+      const sf = path.join(EVIDENCE_DIR, `smoke-staging-samples-${stamp}.json`);
+      fs.writeFileSync(sf, JSON.stringify(sampleStore, null, 2));
+      console.log(`Redacted samples written to ${sf}`);
+    }
   }
   if (args.report) {
     fs.mkdirSync(path.dirname(path.resolve(args.report)), { recursive: true });
@@ -325,6 +363,29 @@ function assess(rows) {
   return 'Ready';
 }
 
+function rollup(rows) {
+  if (rows.some((r) => r.status === 'FAIL')) return 'FAIL';
+  if (rows.some((r) => r.status === 'SKIP')) return 'SKIP';
+  if (rows.every((r) => r.status === 'OBS')) return 'OBS';
+  return 'PASS';
+}
+
+function comparison() {
+  if (!args.previous) return [];
+  let before;
+  try { before = JSON.parse(fs.readFileSync(args.previous, 'utf8')).results; } catch (e) { return ['', `Comparison skipped: cannot read --previous (${e.code ?? e.message}).`]; }
+  const ids = [...new Set([...before, ...results].map((r) => r.id))];
+  const lines = ['', '### Before / after (rolled up per check id)', '', '| ID | Before | Now | Change |', '|---|---|---|---|'];
+  for (const id of ids) {
+    const b = before.filter((r) => r.id === id);
+    const n = results.filter((r) => r.id === id);
+    const bs = b.length ? rollup(b) : 'n/a';
+    const ns = n.length ? rollup(n) : 'n/a';
+    lines.push(`| ${id} | ${bs} | ${ns} | ${bs === ns ? 'same' : `${bs} -> ${ns}`} |`);
+  }
+  return lines;
+}
+
 function buildReport() {
   const missing = 'to fill in (not readable over HTTP)';
   const fails = results.filter((r) => r.status === 'FAIL');
@@ -332,7 +393,7 @@ function buildReport() {
   const otherFails = fails.filter((r) => !/^M\d/.test(r.id));
   const hsts = results.find((r) => r.id === 'S6c');
   const lines = [];
-  lines.push('# Staging smoke test report (SCRUM-123 / P-40b)', '');
+  lines.push(`# ${args.title ?? 'Staging smoke test report (SCRUM-123 / P-40b)'}`, '');
   lines.push(`Generated by \`scripts/smoke-staging.mjs\` on ${new Date().toISOString()}. Manual items are marked "to fill in".`, '');
   lines.push('## 1. Environment', '', '| Item | Value |', '|---|---|');
   lines.push(`| Backend URL | ${BASE} |`);
@@ -341,13 +402,15 @@ function buildReport() {
   lines.push(`| Run started (UTC) | ${runStarted.toISOString()} |`);
   lines.push(`| Run type | ${args['run-type'] ?? 'to fill in (cold = after more than 15 min idle)'} |`);
   lines.push(`| Time to first healthy response | ${coldStartSeconds ? `${coldStartSeconds} s` : 'no healthy response'} |`);
-  lines.push(`| CORS origin under test | ${ALLOWED_ORIGIN} |`);
+  lines.push(`| CORS origin under test (allowed) | ${ALLOWED_ORIGIN} |`);
+  lines.push(`| CORS origins that must be rejected | ${DENIED_ORIGINS.join(', ')} |`);
   lines.push(`| Node | ${process.version} |`, '');
   lines.push('Read-only: anonymous GET and OPTIONS requests only. No database tests were run against Azure.', '');
-  lines.push('## 2. Results', '', '| ID | Check | Expected | Actual | Status | AC |', '|---|---|---|---|---|---|');
+  lines.push('## 2. Results', '', '| ID | Check | Expected | Actual | Status | ms | AC |', '|---|---|---|---|---|---|---|');
   for (const r of results) {
-    lines.push(`| ${r.id} | ${cell(r.title)} | ${cell(r.expected)} | ${cell(r.status === 'PASS' ? 'as expected' : r.actual)} | ${r.status} | ${r.ac} |`);
+    lines.push(`| ${r.id} | ${cell(r.title)} | ${cell(r.expected)} | ${cell(r.status === 'PASS' ? 'as expected' : r.actual)} | ${r.status} | ${r.ms ?? ''} | ${r.ac} |`);
   }
+  lines.push(...comparison());
   lines.push('', '## 3. Manual checks', '');
   lines.push('- C1: Expo Go on a phone with `EXPO_PUBLIC_API_URL` set to the staging URL (ping, search, details): to fill in.');
   lines.push('- S4: confirm the Render startup log shows no `SCHEMA_NOT_READY`: to fill in.', '');
@@ -358,9 +421,10 @@ function buildReport() {
   for (const r of otherFails) lines.push(`| _to file_ | ${cell(r.title)}: ${cell(r.actual)} | ${r.id} |`);
   if (!fails.length) lines.push('| none | No failing checks | |');
   if (hsts && /absent/.test(hsts.actual)) lines.push('| _optional_ | No Strict-Transport-Security header (observation) | S6c |');
-  lines.push('', 'Fixing defects is out of scope for SCRUM-123.', '');
+  lines.push('', 'Fixing defects is out of scope for this smoke test.', '');
   lines.push('## 5. Known limitations (not defects)', '');
-  lines.push('- CORS allows only the placeholder `https://pharmassist.invalid`. Expo web cannot call staging until an origin is approved; native Expo Go is unaffected.');
+  lines.push(`- CORS is exact-origin only (no wildcard). Allowed origin tested: ${ALLOWED_ORIGIN}. Native Expo Go sends no Origin header and is unaffected.`);
+  lines.push('- Latency per check is the response time of the last HTTP request before the check; TLS checks carry no figure.');
   lines.push('- Render Free cold starts and has no CPU/RAM metrics. No load, penetration, backup/restore or DR testing (out of scope).', '');
   lines.push('## 6. Staging readiness assessment', '', '| Area | Assessment | Failing or skipped checks |', '|---|---|---|');
   const verdicts = [];
