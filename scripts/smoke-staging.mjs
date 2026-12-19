@@ -96,11 +96,41 @@ function json(res) {
   try { return JSON.parse(res.body); } catch { return undefined; }
 }
 
+// Evidence, samples and the report must never hold raw response text: a server error or a validation
+// message can echo what was sent. Only these fields are kept, strings are capped and masked, and
+// anything else (message, url, unknown fields, non-JSON bodies) is dropped.
+const SAFE_KEYS = new Set(['status', 'groups', 'code', 'parameter', 'reason', 'field', 'id', 'name', 'strength',
+  'pharmaceuticalForm', 'verificationStatus', 'totalCount', 'items', 'activeIngredients', 'sources', 'tags',
+  'overview', 'fieldVerification']);
+
+function maskText(text) {
+  let out = String(text).slice(0, 80);
+  for (const re of SECRET_PATTERNS) out = out.replace(new RegExp(re.source, `${re.flags.replace('g', '')}g`), '[REDACTED]');
+  return out;
+}
+
+function safeValue(value, depth = 0) {
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (typeof value === 'string') return maskText(value);
+  if (Array.isArray(value)) return { count: value.length, first: depth < 3 && value.length ? safeValue(value[0], depth + 1) : undefined };
+  if (typeof value === 'object' && depth < 3) {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) if (SAFE_KEYS.has(k)) out[k] = safeValue(v, depth + 1);
+    return out;
+  }
+  return undefined;
+}
+
+function brief(res) {
+  if (!res?.ok) return 'no response';
+  const parsed = json(res);
+  if (parsed === undefined) return `non-JSON body (${(res.body ?? '').length} bytes)`;
+  return JSON.stringify(safeValue(parsed)).slice(0, 300);
+}
+
 function sample(name, res) {
   if (!SAMPLES || !res?.ok) return;
-  let text = (res.body ?? '').slice(0, 300);
-  for (const re of SECRET_PATTERNS) text = text.replace(new RegExp(re.source, `${re.flags.replace('g', '')}g`), '[REDACTED]');
-  sampleStore[name] = { status: res.status, ms: res.ms, body: text };
+  sampleStore[name] = { status: res.status, ms: res.ms, body: brief(res) };
 }
 
 function record(id, title, status, expected, actual, ac = '') {
@@ -154,6 +184,10 @@ function tlsLegacyRejected() {
 }
 
 const NOT_EXPOSED = [401, 403, 404];
+// An allowed preflight must be a successful response that carries the expected header: a 4xx/5xx
+// with the header must not pass.
+const corsAllowed = (res) => res.ok && res.status >= 200 && res.status < 300 && res.headers['access-control-allow-origin'] === ALLOWED_ORIGIN;
+const corsDenied = (res) => res.ok && res.status === 403 && !res.headers['access-control-allow-origin'];
 
 const SECRET_PATTERNS = [
   /jdbc:/i, /DB_(URL|USERNAME|PASSWORD|TRUSTSTORE)/i, /password/i, /truststore/i, /mysql\.database\.azure\.com/i,
@@ -177,7 +211,7 @@ async function main() {
   // S2 ping
   const ping = await request('GET', '/api/ping');
   check('S2', 'GET /api/ping', ping.ok && ping.status === 200 && json(ping)?.status === 'ok' && /application\/json/.test(ping.headers['content-type'] ?? ''),
-    '200, {"status":"ok"}, application/json', `${describe(ping)} body=${ping.body?.slice(0, 80)}`, '2,3');
+    '200, {"status":"ok"}, application/json', `${describe(ping)} body=${brief(ping)}`, '2,3');
 
   sample('ping', ping);
 
@@ -186,7 +220,7 @@ async function main() {
   sample('health', health);
   const healthBody = json(health);
   check('S3', 'GET /actuator/health', health.ok && health.status === 200 && healthBody?.status === 'UP' && Object.keys(healthBody).every((k) => ['status', 'groups'].includes(k)),
-    '200, status UP, no components/details (a `groups` list is allowed)', `${describe(health)} body=${health.body?.slice(0, 120)}`, '4,8');
+    '200, status UP, no components/details (a `groups` list is allowed)', `${describe(health)} body=${brief(health)}`, '4,8');
 
   // S4 DB connectivity (application level). Health UP includes the datasource indicator.
   const dbLive = health.ok && health.status === 200 && healthBody?.status === 'UP';
@@ -218,12 +252,12 @@ async function main() {
   // S7-S9 CORS
   const preflight = (origin, p = '/api/ping') => request('OPTIONS', p, { headers: { Origin: origin, 'Access-Control-Request-Method': 'GET' } });
   const allowed = await preflight(ALLOWED_ORIGIN);
-  check('S7', 'CORS preflight allowed for the configured origin', allowed.ok && allowed.headers['access-control-allow-origin'] === ALLOWED_ORIGIN,
-    `Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(allowed)} allow-origin=${allowed.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
+  check('S7', 'CORS preflight allowed for the configured origin', corsAllowed(allowed),
+    `HTTP 2xx and Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(allowed)} allow-origin=${allowed.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
   for (const origin of DENIED_ORIGINS) {
     const denied = await preflight(origin);
-    check('S8', `CORS preflight denied for ${origin}`, denied.ok && !denied.headers['access-control-allow-origin'],
-      'no Access-Control-Allow-Origin header (Spring answers 403)', `${describe(denied)} allow-origin=${denied.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
+    check('S8', `CORS preflight denied for ${origin}`, corsDenied(denied),
+      'HTTP 403 and no Access-Control-Allow-Origin header', `${describe(denied)} allow-origin=${denied.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
   }
   const wildcard = captured.filter((r) => r.headers?.['access-control-allow-origin'] === '*' || r.headers?.['access-control-allow-credentials'] === 'true');
   check('S9', 'No wildcard origin and no credentialed CORS in any response', wildcard.length === 0, 'none', wildcard.map((r) => r.label).join(', ') || 'none', '7,8');
@@ -243,7 +277,7 @@ async function main() {
     const r = await request('GET', p);
     sample(`error ${p}`, r);
     check('S11', `Error response for ${p} leaks nothing`, r.ok && r.status >= 400 && r.status < 500 && !SECRET_PATTERNS.some((re) => re.test(r.body)),
-      '4xx without stack trace, SQL, JDBC or host details', `${describe(r)} body=${r.body?.slice(0, 120)}`, '8');
+      '4xx without stack trace, SQL, JDBC or host details', `${describe(r)} body=${brief(r)}`, '8');
   }
 
   // Medication API
@@ -275,7 +309,7 @@ async function medicationChecks(emptySearch) {
     const r = await request('GET', p);
     const b = json(r);
     check(id, title, r.ok && r.status === 400 && b?.code === code && (!reason || b?.reason === reason) && errShape(b),
-      `400 ${code}${reason ? ` (${reason})` : ''} with code/message/parameter/reason`, `${describe(r)} body=${r.body?.slice(0, 140)}`, '6');
+      `400 ${code}${reason ? ` (${reason})` : ''} with code/message/parameter/reason`, `${describe(r)} body=${brief(r)}`, '6');
   };
   await expect400('M1', 'Search without query', '/api/medications/search', 'INVALID_QUERY');
   await expect400('M2', 'Search with too-short query', '/api/medications/search?query=a', 'INVALID_QUERY', 'too-short');
@@ -287,7 +321,7 @@ async function medicationChecks(emptySearch) {
 
   const b = json(emptySearch);
   check('M4', 'Search with no match returns an empty result', emptySearch.status === 200 && Array.isArray(b?.items) && b.items.length === 0 && b.totalCount === 0,
-    '200, items [], totalCount 0', `${describe(emptySearch)} body=${emptySearch.body?.slice(0, 120)}`, '6');
+    '200, items [], totalCount 0', `${describe(emptySearch)} body=${brief(emptySearch)}`, '6');
 
   await expect400('M5', 'Details with non-numeric id', '/api/medications/abc', 'INVALID_MEDICATION_ID');
   await expect400('M5', 'Details with id 0', '/api/medications/0', 'INVALID_MEDICATION_ID');
@@ -295,7 +329,7 @@ async function medicationChecks(emptySearch) {
   const missing = await request('GET', '/api/medications/999999999');
   sample('details unknown id', missing);
   check('M6', 'Details for unknown id', missing.ok && missing.status === 404 && json(missing)?.code === 'MEDICATION_NOT_FOUND',
-    '404 MEDICATION_NOT_FOUND', `${describe(missing)} body=${missing.body?.slice(0, 120)}`, '6');
+    '404 MEDICATION_NOT_FOUND', `${describe(missing)} body=${brief(missing)}`, '6');
 
   const hit = await request('GET', `/api/medications/search?query=${encodeURIComponent(SAMPLE_QUERY)}`);
   const hb = json(hit);
@@ -303,23 +337,23 @@ async function medicationChecks(emptySearch) {
   if (hit.ok && hit.status === 200 && Array.isArray(hb?.items) && hb.items.length > 0) {
     const item = hb.items[0];
     check('M7', `Search for "${SAMPLE_QUERY}" returns data`, typeof item.id === 'string' && typeof item.name === 'string' && (item.strength === undefined || typeof item.strength === 'string'),
-      '200, >=1 item, string id and name, strength absent or string', `${describe(hit)} first=${JSON.stringify(item).slice(0, 140)}`, '6');
+      '200, >=1 item, string id and name, strength absent or string', `${describe(hit)} first=${JSON.stringify(safeValue(item)).slice(0, 140)}`, '6');
     const det = await request('GET', `/api/medications/${item.id}`);
     const d = json(det);
     sample('details of first hit', det);
     check('M8', 'Details for an id returned by search', det.ok && det.status === 200 && d?.id === item.id && 'verificationStatus' in (d ?? {}) && d.overview === null
       && Array.isArray(d.tags) && (d.sources ?? []).every((s) => s.verificationStatus === 'unverified'),
-      '200, same id, verificationStatus present, clinical fields null, sources unverified', `${describe(det)} body=${det.body?.slice(0, 140)}`, '6');
+      '200, same id, verificationStatus present, clinical fields null, sources unverified', `${describe(det)} body=${brief(det)}`, '6');
     const cors = await request('OPTIONS', `/api/medications/${item.id}`, { headers: { Origin: ALLOWED_ORIGIN, 'Access-Control-Request-Method': 'GET' } });
-    check('M9', 'CORS preflight on a medication route', cors.ok && cors.headers['access-control-allow-origin'] === ALLOWED_ORIGIN,
-      `Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(cors)} allow-origin=${cors.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
+    check('M9', 'CORS preflight on a medication route', corsAllowed(cors),
+      `HTTP 2xx and Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(cors)} allow-origin=${cors.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
   } else {
     record('M7', `Search for "${SAMPLE_QUERY}" returns data`, 'FAIL', '>=1 item (needs seeded sample data on staging)',
       `${describe(hit)} items=${Array.isArray(hb?.items) ? hb.items.length : 'n/a'}: staging has no medication data (blocking defect)`, '6');
     record('M8', 'Details for an id returned by search', 'SKIP', 'needs M7', 'no id available', '6');
     const cors = await request('OPTIONS', '/api/medications/search', { headers: { Origin: ALLOWED_ORIGIN, 'Access-Control-Request-Method': 'GET' } });
-    check('M9', 'CORS preflight on a medication route', cors.ok && cors.headers['access-control-allow-origin'] === ALLOWED_ORIGIN,
-      `Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(cors)} allow-origin=${cors.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
+    check('M9', 'CORS preflight on a medication route', corsAllowed(cors),
+      `HTTP 2xx and Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(cors)} allow-origin=${cors.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
   }
 }
 
@@ -330,7 +364,7 @@ function finish() {
     fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const file = path.join(EVIDENCE_DIR, `smoke-staging-${stamp}.json`);
-    // Evidence holds check results only, never raw response bodies or headers.
+    // Evidence holds check results only; `actual` text is built from brief()/safeValue(), never raw bodies or headers.
     fs.writeFileSync(file, JSON.stringify({ baseUrl: BASE, origin: ALLOWED_ORIGIN, finishedAt: new Date().toISOString(), results }, null, 2));
     console.log(`Evidence written to ${file}`);
     if (SAMPLES) {
