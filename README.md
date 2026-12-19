@@ -990,13 +990,12 @@ privileges. The upgrade follows the steps of section 6, with these values:
 
 The runtime needs `DELETE` on the session tables: Spring Session removes expired sessions every
 minute, and logout deletes the current session. Do not deploy a backend that includes V5 until
-these grants are in place. V5 has not been applied to Azure.
-
+these grants are in place. V5 was applied to Azure staging as part of the SCRUM-128 V5–V9 migration on 2026-12-18.
 The backend that includes SCRUM-132 also needs `PHARMASSIST_RATE_LIMIT_HMAC_KEY` as a runtime secret. Leave `PHARMASSIST_CLIENT_IP_HEADER` empty until the spoofing check in [docs/authentication-api.md](docs/authentication-api.md) §5 has passed.
 
 ### 9. V6 staging upgrade (SCRUM-130)
 
-Pending separate migration authorization.
+V6 was applied to Azure staging as part of the SCRUM-128 V5–V9 migration on 2026-12-18. The table below records the expected state for a release ending at V6.
 
 | Check | Expected V6 state |
 |---|---|
@@ -1016,7 +1015,6 @@ A build containing V8 requires nine successful migrations (expected V8 checksum 
 `excipient` and `excipient_source`. The V8 fixture expects 26 application tables, 104 DML privileges and one history SELECT.
 These are verification targets. Applying migrations requires separate authorization.
 
-V6 has not been applied to Azure.
 
 ### Sources for the historical comparison (official provider pages)
 
