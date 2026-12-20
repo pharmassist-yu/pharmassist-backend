@@ -6,6 +6,16 @@ Status: automated server cases run and passing on two machines (cloud container 
 - Backend `main` 30b74c6, Java 21, Spring Boot 4.2.0, disposable Docker MySQL 8.4.13 from `scripts/ci/mysql-test-fixture.sh` (TLS, REQUIRE SSL account, `pharmassist_test_*` schema, V1-V9). No shared, staging or cloud database was touched.
 - Client `main` fc8457a, Node 22.
 
+## 1a. Which commit the results belong to
+| Item | Value |
+|---|---|
+| Branch | `SCRUM-150-tckn-validation-access-test` (PR #25) |
+| Base of the 1354-test run | merge commit `d4d93b1` (this branch with `origin/main` 30b74c6 merged), plus three files that were **untracked** at the time: `TcknAcceptanceHttpTest.java`, `TcknValidatorReferenceTest.java`, `scripts/tckn-storage-inspection.sql` |
+| Current branch tip | `5c7fb32`. It adds this report only. The three files above are **not yet in any commit or in PR #25** |
+| Commit that will contain the tested files | `<fill in the SHA after committing the three files>` |
+
+The 1354 result (and the 18 + 1 new tests) is valid for the tree "d4d93b1 plus the three files". Re-run `mvnw clean verify` if anything else changes before the files are committed. Until they are committed, this report refers to files a reviewer cannot see in the PR.
+
 ## 2. Results (19 Dec 2026)
 | Suite | Tests | Result |
 |---|---|---|
@@ -14,7 +24,7 @@ Status: automated server cases run and passing on two machines (cloud container 
 | Existing: Tckn*, PatientTcknGate*, ProfileSecurity*, ProfileAccessWiring, AuthenticationFlowTest (14 classes incl. the two new ones) | 229 | 0 failures, 0 errors, 0 skipped |
 | Client `npm run test:tckn-registration` (11 existing + 3 new parity tests) | 14 | pass |
 
-**Full run on PUTERCAT (20 Dec 2026, local clone, branch `SCRUM-150-tckn-validation-access-test` with `origin/main` merged):** `scripts/verify-privilege-separation.ps1 -RunMaven`, `mvnw clean verify` against the gated disposable MySQL 8.4 schema: **Tests run: 1354, Failures: 0, Errors: 0, Skipped: 0** (1335 before plus the 19 new tests). 108 checks passed, no synthetic secret in any container log, no cloud connection. This run includes `TcknAcceptanceHttpTest` and `TcknValidatorReferenceTest`.
+**Full run (20 Dec 2026, local clone, branch `SCRUM-150-tckn-validation-access-test` with `origin/main` merged):** `scripts/verify-privilege-separation.ps1 -RunMaven`, `mvnw clean verify` against the gated disposable MySQL 8.4 schema: **Tests run: 1354, Failures: 0, Errors: 0, Skipped: 0** (1335 before plus the 19 new tests). 108 checks passed, no synthetic secret in any container log, no cloud connection. This run includes `TcknAcceptanceHttpTest` and `TcknValidatorReferenceTest`.
 
 ## 3. Case matrix
 | ID | AC / requirement | Case | Expected | Result | Test |
@@ -56,12 +66,12 @@ Note: one earlier L01 failure came from the MockMvc request printout of a differ
 | Patient, account deactivated | owner of a value | unusable session | value still reserved (409 for others) |
 
 ## 5. Not run, and limits
-- **Manual screen cases (see section 5a for what was run):** A08 (logged-in direct load of `/health-profile`) is still open, and A10 needs an Android phone or emulator retest.
+- **Manual screen cases (see section 5a for what was run):** A08 (logged-in direct load of `/health-profile`) is **open: still to be run** with a synthetic patient account that has no TCKN, expecting a redirect to `/tckn-registration`. A10 needs an Android phone or emulator retest.
 - **Staging:** not tested. Staging would need real writes on a shared DB.
 - A07 covers only the missing-token case; invalid-token and mixed transport are in `TcknControllerHttpTest`.
 - Dump grep (`mysqldump | grep -c`) not run.
 - Out of scope per ticket: real identities, NVI checks, reactivation. Residual risks R1 (distributed abuse) and R2 (key continuity) in `docs/tckn-registration.md` are not tested here.
-- Open question for the team: patients never see a masked TCKN (status only). Is that acceptable for "masked display"?
+- **AC3 "masked display": OPEN, decision pending with the team.** Health Profile shows only the registration status ("Kayıtlı"). The patient is never shown the number or a masked form of it, and the API returns no masked value. The professional preview shows a masked form (`123******45`), but only from hard-coded fixture data, not from stored TCKNs. Whether "status only" meets the criterion is not decided here. Until the team decides, the masked-display part of AC3 is left **open**, and the other AC3 parts (encrypted storage, no raw value in logs or error bodies) are covered by S01-S03, D03 and L01. If the team requires a masked value in the UI, that is new feature work outside this ticket.
 
 ## 5a. Manual screen run (Yanki, 20 Dec 2026, https://localhost:8443 via the local auth proxy, Chrome)
 Reported verbally by the tester, without screenshots, except where noted. Fresh test accounts, synthetic identifier.
