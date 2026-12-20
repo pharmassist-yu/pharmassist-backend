@@ -1,4 +1,4 @@
-# P-37c (SCRUM-149) Patient Registration, Login and Logout Test Report (draft 3)
+# P-37c (SCRUM-149) Patient Registration, Login and Logout Test Report
 
 Status: **backend and client automated runs and the Android manual run are complete. One defect (D1) was found; its fix (client PR #27) is merged and was verified on an Android 15 phone emulator by the PR reviewer. Cookie, CSRF, refresh and logout checks for the web build come from SCRUM-140's QA (PR #28), not from a separate P-37c web run.** Updated 20 Dec 2026. Plan: `P-37c-patient-auth-test-plan.md` (project files).
 
@@ -63,12 +63,12 @@ Client `main` fc8457a, backend staging (Render, `main` with V5–V9). Synthetic 
 Two sources, with different scope:
 - **Client PR #28** (SCRUM-140, merged 19 Dec): the PR description records manual incognito QA of the exported web build through a local same-origin proxy that forwards `/api/*` to the staging backend. It reports: session cookie `__Host-pharmassist_session` with `Path=/; Secure; HttpOnly; SameSite=Strict`; no tokens in `localStorage` or `sessionStorage`; session restored after a browser refresh (F5); `X-CSRF-TOKEN` sent on mutating requests; logout and denied access to protected routes; synthetic profile persistence; and no horizontal overflow at 360 px. This was **not** on the live Vercel address.
 - **SCRUM-140 comment, 20 Dec (live Vercel staging check):** a synthetic patient checked `/medication-search` and a medication details page at 360 px and 1440 px (no horizontal overflow, quick search and the reject button worked). API re-check: `GET /api/ping` → 200, **unauthenticated `GET /api/v1/auth/me` → 401 `UNAUTHENTICATED`**, Render health check → 200 `UP`. That comment does **not** mention cookie flags, CSRF, refresh, logout or protected-route denial on the live address.
-So cookie flags, CSRF, session after refresh, logout and protected-route denial are reported only for the proxied QA in PR #28. The live Vercel address was checked for the pages and API calls above plus the 401 for an unauthenticated `/me`. These results were not independently re-run in the P-37c session.
+So cookie flags, CSRF, session after refresh, logout and protected-route denial are reported only for the proxied QA in PR #28. As of 20 Dec, no written smoke summary covering those items on the live Vercel address has been posted to SCRUM-140 or to PR #28; a link to one can be added here once it exists. The live Vercel address was checked for the pages and API calls above plus the 401 for an unauthenticated `/me`. These results were not independently re-run in the P-37c session.
 
 ## 3. Gaps
 | # | Gap | Requirement | Status / suggested action |
 |---|---|---|---|
-| G1 | Android never tested for authentication | AC1, AC3 | **Closed**: section 2b (phone-size layout still to be retested for D1) |
+| G1 | Android never tested for authentication | AC1, AC3 | **Closed**: section 2b. D1, the one defect it found, was verified fixed on an Android 15 phone emulator (commit `3328fc4`, local backend) in the approving review of client PR #27; see section 4 |
 | G2 | Client message for HTTP 429 / `RATE_LIMITED` | NFR-3.4, SCRUM-135 AC "distinct Turkish guidance" | **Closed manually**: Android step 6. An automated client test is optional |
 | G3 | No automated client test or network capture showing that `/activity` is never sent from a timer | AC2 | Open (evidence is code review only). Optional: a fake-timer test, or a network log over a few idle minutes |
 | G4 | No per-route test that an expired or revoked session is rejected on the other protected profile routes | AC2 | **Partly open.** Covered: `GET /api/v1/profile` and `PUT /api/v1/profile/tckn` (section 2, S3). Not covered per route: the profile list routes. The global session guard applies to them, but no test proves it. Left open |
