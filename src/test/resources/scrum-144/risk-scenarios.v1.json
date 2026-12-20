@@ -1,0 +1,268 @@
+{
+  "issue": "SCRUM-144",
+  "fixture_version": "1.0.0",
+  "review_status": "PENDING_REVIEW",
+  "dataset": {
+    "version": "scrum-119",
+    "source_commit": "d96cc47bb8f34c14de01fee48b8e5a5eed239338",
+    "path": "samples/scrum-119",
+    "deployed_version_verified": false
+  },
+  "author": "Hatice Kübra Pay",
+  "created_on": "2026-12-14",
+  "updated_on": "2026-12-15",
+  "synthetic_data_only": true,
+  "assessment_scope": "Direct active ingredient allergy matching",
+  "out_of_scope_checks": [
+    "Excipient allergy matching",
+    "Cross-reactivity assessment",
+    "Salt-form equivalence matching",
+    "Full clinical risk assessment",
+    "Clinical effectiveness evaluation"
+  ],
+  "cases": [
+    {
+      "case_id": "TC-01",
+      "title": "Confirmed allergy match with unavailable clinical information",
+      "case_status": "READY_FOR_REVIEW",
+      "blocked_reason": null,
+      "patient": {
+        "fixture_id": "PATIENT-001",
+        "age": 30,
+        "allergy_history_status": "KNOWN",
+        "allergies": [
+          "Diflukortolon valerat"
+        ],
+        "pregnancy_lactation_status": "NOT_PROVIDED",
+        "medication_list": null
+      },
+      "product": {
+        "sample_id": "S18",
+        "name": "TRAVAZOL %1+%0,1 krem",
+        "active_ingredients": [
+          "İzokonazol nitrat",
+          "Diflukortolon valerat"
+        ],
+        "ingredient_verification_status": "VERIFIED",
+        "record_validation_status": "DRAFT"
+      },
+      "expected": {
+        "allergy_result": "MATCH",
+        "matched_ingredients": [
+          "Diflukortolon valerat"
+        ],
+        "warning_required": true,
+        "risk_type": "ALLERGY",
+        "source_reference_required": true,
+        "informational_message_required": false,
+        "message_type": "WARNING",
+        "message_text_tr": "Seçilen ürün, profilinizde kayıtlı alerjen olan diflukortolon valerat içermektedir. Diğer klinik risk kontrolleri tamamlanamamıştır. Bu değerlendirme bilgilendirme amaçlıdır ve doktor veya eczacı tavsiyesinin yerini tutmaz.",
+        "unavailable_checks": [
+          {
+            "check": "PREGNANCY_LACTATION",
+            "dataset_coverage": "NOT_EXTRACTED",
+            "reason": "Patient status not provided and clinical data not extracted"
+          },
+          {
+            "check": "INTERACTIONS",
+            "dataset_coverage": "NOT_EXTRACTED",
+            "reason": "Patient medication list not provided and clinical data not extracted"
+          },
+          {
+            "check": "CONTRAINDICATIONS",
+            "dataset_coverage": "NOT_EXTRACTED",
+            "reason": "Clinical data not extracted"
+          }
+        ],
+        "safety_claim_allowed": false
+      },
+      "evidence": {
+        "document": "KUB",
+        "document_title": "KISA ÜRÜN BİLGİSİ",
+        "document_date": "2020-01-14",
+        "dataset_recorded_sha256": "5f6296868b75ead9fe9613854296e78e307b40d9c4784db189b5c506e75a75dc",
+        "url": "https://titck.gov.tr/storage/Archive/2020/kubKtAttachments/kub.pdf_e9bb61d4-a10b-4a36-b0cd-156abaaef41f.pdf",
+        "locations": [
+          {
+            "section": "2",
+            "page": 1,
+            "supports": "Active ingredients and strengths"
+          },
+          {
+            "section": "4.3",
+            "page": 2,
+            "supports": "Hypersensitivity contraindication"
+          }
+        ]
+      },
+      "review": {
+        "status": "PENDING_REVIEW",
+        "reviewer": "Aycan Kurt",
+        "review_date": "2026-12-15"
+      }
+    },
+    {
+      "case_id": "TC-02",
+      "title": "Unknown allergy history and incomplete clinical coverage",
+      "case_status": "READY_FOR_REVIEW",
+      "blocked_reason": null,
+      "patient": {
+        "fixture_id": "PATIENT-002",
+        "age": 35,
+        "allergy_history_status": "UNKNOWN",
+        "allergies": null,
+        "pregnancy_lactation_status": "NOT_PROVIDED",
+        "medication_list": null
+      },
+      "product": {
+        "sample_id": "S07",
+        "name": "AUGMENTİN 500 mg/125 mg film kaplı tablet",
+        "active_ingredients": [
+          "Amoksisilin",
+          "Klavulanik asit"
+        ],
+        "ingredient_verification_status": "VERIFIED",
+        "record_validation_status": "DRAFT"
+      },
+      "expected": {
+        "allergy_result": "INSUFFICIENT_DATA",
+        "matched_ingredients": null,
+        "warning_required": true,
+        "risk_type": null,
+        "source_reference_required": false,
+        "informational_message_required": false,
+        "message_type": "WARNING",
+        "message_text_tr": "Alerji geçmişiniz hakkında yeterli bilgi bulunmadığından alerji riski değerlendirilemedi. Diğer klinik risk kontrolleri tamamlanamamıştır. Bu değerlendirme bilgilendirme amaçlıdır ve doktor veya eczacı tavsiyesinin yerini tutmaz.",
+        "unavailable_checks": [
+          {
+            "check": "ALLERGY",
+            "dataset_coverage": null,
+            "reason": "Patient allergy history unknown; product active ingredients verified"
+          },
+          {
+            "check": "PREGNANCY_LACTATION",
+            "dataset_coverage": "NOT_EXTRACTED",
+            "reason": "Patient status not provided and clinical data not extracted"
+          },
+          {
+            "check": "INTERACTIONS",
+            "dataset_coverage": "NOT_EXTRACTED",
+            "reason": "Patient medication list not provided and clinical data not extracted"
+          },
+          {
+            "check": "CONTRAINDICATIONS",
+            "dataset_coverage": "NOT_EXTRACTED",
+            "reason": "Clinical data not extracted"
+          }
+        ],
+        "safety_claim_allowed": false
+      },
+      "evidence": {
+        "document": "KUB",
+        "document_title": "KISA ÜRÜN BİLGİSİ",
+        "document_date": "2024-12-24",
+        "dataset_recorded_sha256": "e709f59cc80ee307d0a41f76e9055d8875aee6dc1a81c6e0225ffb885a72385a",
+        "url": "https://titck.gov.tr/storage/Archive/2024/kubKtAttachments/TTCKOnaylKBAUGMENTN500_25_12_2024.pdf",
+        "locations": [
+          {
+            "section": "2",
+            "page": 1,
+            "supports": "Active ingredients and strengths"
+          },
+          {
+            "section": "4.3",
+            "page": 4,
+            "supports": "Hypersensitivity contraindication"
+          },
+          {
+            "section": "4.4",
+            "page": 4,
+            "supports": "Importance of obtaining allergy history"
+          }
+        ]
+      },
+      "review": {
+        "status": "PENDING_REVIEW",
+        "reviewer": "Aycan Kurt",
+        "review_date": "2026-12-15"
+      }
+    },
+    {
+      "case_id": "TC-03",
+      "title": "No direct allergy match within the checked scope",
+      "case_status": "READY_FOR_REVIEW",
+      "blocked_reason": null,
+      "patient": {
+        "fixture_id": "PATIENT-003",
+        "age": 40,
+        "allergy_history_status": "KNOWN",
+        "allergies": [
+          "Amoksisilin"
+        ],
+        "pregnancy_lactation_status": "NOT_PROVIDED",
+        "medication_list": null
+      },
+      "product": {
+        "sample_id": "S01",
+        "name": "PAROL 500 mg tablet",
+        "active_ingredients": [
+          "parasetamol"
+        ],
+        "ingredient_verification_status": "VERIFIED",
+        "record_validation_status": "DRAFT"
+      },
+      "expected": {
+        "allergy_result": "NO_MATCH",
+        "matched_ingredients": [],
+        "warning_required": false,
+        "risk_type": null,
+        "source_reference_required": false,
+        "informational_message_required": true,
+        "message_type": "INFO",
+        "message_text_tr": "Kontrol edilen etken maddeler ile kayıtlı alerjileriniz arasında doğrudan eşleşme bulunamadı. Bu sonuç ilacın güvenli olduğunu garanti etmez. Diğer klinik risk kontrolleri tamamlanamamıştır. Bu değerlendirme bilgilendirme amaçlıdır ve doktor veya eczacı tavsiyesinin yerini tutmaz.",
+        "unavailable_checks": [
+          {
+            "check": "PREGNANCY_LACTATION",
+            "dataset_coverage": "EXTRACTED_UNVERIFIED",
+            "reason": "Patient status not provided and extracted clinical data not verified"
+          },
+          {
+            "check": "INTERACTIONS",
+            "dataset_coverage": "NOT_EXTRACTED",
+            "reason": "Patient medication list not provided and clinical data not extracted"
+          },
+          {
+            "check": "CONTRAINDICATIONS",
+            "dataset_coverage": "NOT_EXTRACTED",
+            "reason": "Clinical data not extracted"
+          }
+        ],
+        "safety_claim_allowed": false
+      },
+      "evidence": {
+        "document": "KUB",
+        "document_title": "KISA ÜRÜN BİLGİSİ",
+        "document_date": "2020-02-11",
+        "dataset_recorded_sha256": "11bd44b901095994bec73f28f103a4bbe8318d9002dc406ed4a663826b8d0576",
+        "url": "https://titck.gov.tr/storage/Archive/2020/kubKtAttachments/T%C4%B0TCK%20Onayl%C4%B1%20K%C3%9CB%20PAROL%20500%20MG%20TB.pdf_db56edeb-d5f3-43be-8604-4770b34cc62f.pdf",
+        "locations": [
+          {
+            "section": "2",
+            "page": 1,
+            "supports": "Active ingredient and strength"
+          },
+          {
+            "section": "4.3",
+            "page": 2,
+            "supports": "Hypersensitivity contraindication"
+          }
+        ]
+      },
+      "review": {
+        "status": "PENDING_REVIEW",
+        "reviewer": "Aycan Kurt",
+        "review_date": "2026-12-15"
+      }
+    }
+  ]
+}

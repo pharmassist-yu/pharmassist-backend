@@ -106,6 +106,69 @@ class AuthRequestBodyLimitFilterTest {
 				.hasSize(LIMIT + 1);
 	}
 
+	@Test
+	void profileWritesHaveTheirOwn8192ByteLimit() throws Exception {
+		int profileLimit = AuthRequestBodyLimitFilter.MAX_PROFILE_BODY_BYTES;
+		assertThat(profileLimit).isEqualTo(8_192);
+		for (String method : new String[] { "POST", "PUT", "PATCH", "DELETE" }) {
+			for (String path : new String[] { "/api/v1/profile", "/api/v1/profile/medications/5" }) {
+				Downstream accepted = run(request(method, path, jsonOfSize(profileLimit)), new MockHttpServletResponse());
+				assertThat(accepted.body()).as(method + " " + path).hasSize(profileLimit);
+				MockHttpServletResponse response = new MockHttpServletResponse();
+				assertThat(run(request(method, path, jsonOfSize(profileLimit + 1)), response).called())
+						.as(method + " " + path).isFalse();
+				assertTooLarge(response);
+			}
+		}
+	}
+
+	@Test
+	void profileBodiesAreCountedNotTakenFromContentLength() throws Exception {
+		int profileLimit = AuthRequestBodyLimitFilter.MAX_PROFILE_BODY_BYTES;
+		for (long declared : new long[] { -1, 10 }) {
+			MockHttpServletRequest request = new MockHttpServletRequest("PUT", "/api/v1/profile/demographics") {
+
+				@Override
+				public long getContentLengthLong() {
+					return declared;
+				}
+
+				@Override
+				public int getContentLength() {
+					return (int) declared;
+				}
+			};
+			request.setContent(jsonOfSize(profileLimit * 4));
+			MockHttpServletResponse response = new MockHttpServletResponse();
+			assertThat(run(request, response).called()).as("declared " + declared).isFalse();
+			assertTooLarge(response);
+		}
+	}
+
+	@Test
+	void profileReadsAndOtherPathsAreNotLimitedByTheProfileRule() throws Exception {
+		int profileLimit = AuthRequestBodyLimitFilter.MAX_PROFILE_BODY_BYTES;
+		assertThat(run(request("GET", "/api/v1/profile", jsonOfSize(profileLimit + 1)), new MockHttpServletResponse())
+				.body()).hasSize(profileLimit + 1);
+		assertThat(run(request("PUT", "/api/v1/profiles", jsonOfSize(profileLimit + 1)), new MockHttpServletResponse())
+				.body()).hasSize(profileLimit + 1);
+	}
+
+	@Test
+	void authenticationPostsKeepThe4096ByteLimit() throws Exception {
+		MockHttpServletResponse response = new MockHttpServletResponse();
+		assertThat(run(post(AuthEndpoints.LOGIN, jsonOfSize(LIMIT + 1)), response).called()).isFalse();
+		assertThat(LIMIT).isEqualTo(4_096);
+		assertTooLarge(response);
+	}
+
+	private static MockHttpServletRequest request(String method, String path, byte[] body) {
+		MockHttpServletRequest request = new MockHttpServletRequest(method, path);
+		request.setContentType("application/json");
+		request.setContent(body);
+		return request;
+	}
+
 	private static void assertTooLarge(MockHttpServletResponse response) throws Exception {
 		assertThat(response.getStatus()).isEqualTo(413);
 		assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");

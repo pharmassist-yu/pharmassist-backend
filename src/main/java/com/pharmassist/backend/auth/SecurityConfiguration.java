@@ -8,6 +8,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.ProviderNotFoundException;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
@@ -36,8 +37,9 @@ class SecurityConfiguration {
 			Clock authenticationClock, CsrfTokenRepository csrfTokenRepository,
 			SecurityContextRepository securityContextRepository,
 			TcknRepository tcknRepository) throws Exception {
-		http.csrf(csrf -> csrf.csrfTokenRepository(csrfTokenRepository)
-				.requireCsrfProtectionMatcher(AuthEndpoints::requiresCsrf))
+		http.cors(Customizer.withDefaults())
+				.csrf(csrf -> csrf.csrfTokenRepository(csrfTokenRepository)
+						.requireCsrfProtectionMatcher(AuthEndpoints::requiresCsrf))
 				.securityContext(context -> context.securityContextRepository(securityContextRepository))
 				.requestCache(cache -> cache.disable())
 				.formLogin(form -> form.disable())
@@ -54,6 +56,20 @@ class SecurityConfiguration {
 						.requestMatchers(HttpMethod.GET, AuthEndpoints.ME).hasAnyRole(ROLES)
 						.requestMatchers(HttpMethod.POST, AuthEndpoints.LOGOUT, AuthEndpoints.ACTIVITY).hasAnyRole(ROLES)
 						.requestMatchers(HttpMethod.PUT, AuthEndpoints.TCKN).hasRole("PATIENT")
+						.requestMatchers(AuthEndpoints.TCKN).denyAll()
+						.requestMatchers(HttpMethod.GET, ProfileEndpoints.readPaths()).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.HEAD, ProfileEndpoints.readPaths()).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.POST, ProfileEndpoints.lists()).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.PUT, ProfileEndpoints.BASE + "/demographics").hasRole("PATIENT")
+						.requestMatchers(HttpMethod.PUT, ProfileEndpoints.listPaths("/status")).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.PUT, ProfileEndpoints.listPaths("/{entryId}")).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.DELETE, ProfileEndpoints.listPaths("/{entryId}")).hasRole("PATIENT")
+						// Let MVC return 405 only on known profile paths. The entry segment also matches /status.
+						.requestMatchers(HttpMethod.PATCH, ProfileEndpoints.readPaths()).hasRole("PATIENT")
+						.requestMatchers(HttpMethod.PATCH, ProfileEndpoints.listPaths("/{entryId}")).hasRole("PATIENT")
+						// SCRUM-134: POST is the operation; other methods reach MVC only to answer 405. CSRF still
+						// applies to every state-changing method.
+						.requestMatchers(ProfileEndpoints.ACTIVE_ALLERGY_ASSESSMENT).hasRole("PATIENT")
 						.anyRequest().denyAll());
 		return http.build();
 	}

@@ -1,6 +1,7 @@
 package com.pharmassist.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -15,6 +16,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -35,19 +37,23 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import com.pharmassist.backend.medication.ConditionCatalog;
 import com.pharmassist.backend.testsupport.IsolatedDatabaseTest;
 
 /**
- * SCRUM-132 and SCRUM-130 end to end against the disposable V6 schema: registration, web and native login, rotation,
+ * SCRUM-132, SCRUM-130 and SCRUM-133 against the disposable V7 schema: registration, web and native login, rotation,
  * logout, the 30-minute idle deadline, activity renewal, inactive accounts and persistent rate limits.
  * Not transactional: Spring Session commits in its own transactions, so rows are removed after each test.
  */
 @IsolatedDatabaseTest
 @AutoConfigureMockMvc
+// Reuse the existing ephemeral test key fixture. No external key service or production secrets.
+@org.springframework.context.annotation.Import(com.pharmassist.backend.profile.ProfileEncryptionServiceTest.TestKeys.class)
 @ExtendWith(OutputCaptureExtension.class)
 class AuthenticationFlowTest {
 
@@ -66,7 +72,12 @@ class AuthenticationFlowTest {
 	@Autowired
 	AuthRateLimitRepository rateLimits;
 
+	@MockitoBean
+	ConditionCatalog conditions;
+
+	private final List<Runnable> catalogCleanup = new ArrayList<>();
 	private final List<String> emails = new ArrayList<>();
+	private final List<String> syntheticIngredients = new ArrayList<>();
 	private String ip;
 
 	@BeforeEach
@@ -79,6 +90,9 @@ class AuthenticationFlowTest {
 	@AfterEach
 	void removeSyntheticRows() {
 		for (String email : emails) {
+			for (String table : List.of("patient_profile_entry", "patient_profile_list_state", "patient_health_profile")) {
+				jdbc.update("DELETE p FROM " + table + " p JOIN user_account u ON u.account_id=p.account_id WHERE u.email=?", email);
+			}
 			jdbc.update("""
 					DELETE s FROM spring_session s
 					JOIN auth_session_activity a ON a.session_primary_id = s.primary_id
@@ -96,6 +110,12 @@ class AuthenticationFlowTest {
                     WHERE u.email = ?
                     """, email);
             jdbc.update("DELETE FROM user_account WHERE email = ?", email);
+		}
+		for (Runnable cleanup : catalogCleanup.reversed()) {
+			cleanup.run();
+		}
+		for (String ingredient : syntheticIngredients) {
+			jdbc.update("DELETE FROM active_ingredient WHERE standard_name=?", ingredient);
 		}
 		jdbc.update("DELETE FROM spring_session WHERE principal_name IS NULL");
 		jdbc.update("DELETE FROM auth_rate_limit");
@@ -729,10 +749,12 @@ class AuthenticationFlowTest {
                 .andExpect(jsonPath("$.tcknRegistered")
                         .value(true));
 
-        // The prerequisite passes, but the profile endpoint
-        // remains denied until SCRUM-133 adds authorization.
+        // The catalog is gated by registration but needs no profile encryption key.
+        mvc.perform(get("/api/v1/profile/catalog/dose-units")
+                .cookie(session.cookie()))
+                .andExpect(status().isOk());
 
-        mvc.perform(get("/api/v1/profile")
+        mvc.perform(get("/api/v1/profile/unmapped")
                 .cookie(session.cookie()))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code")
@@ -1079,6 +1101,308 @@ class AuthenticationFlowTest {
 
         assertThat(tcknRecords(first)).isEqualTo(1);
         assertThat(tcknRecords(other)).isZero();
+    }
+
+    @Test
+    void registeredProfileSurvivesReloginAndRejectsInvalidAndForeignWrites() throws Exception {
+        String email = registered();
+        String owner = nativeLogin(email);
+        String other = nativeLogin(registered());
+        String profile = "/api/v1/profile";
+        String personal = profile + "/demographics";
+        String body = """
+                {"birthDate":"2000-02-29","sex":"FEMALE","pregnant":false,"breastfeeding":null}
+                """;
+        mvc.perform(nativeJson(put(personal), body).header(AuthTransport.TOKEN_HEADER, owner)
+                        .header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("TCKN_REQUIRED"));
+        assertThat(count("SELECT COUNT(*) FROM patient_health_profile p JOIN user_account u ON u.account_id=p.account_id WHERE u.email=?", email))
+                .isZero();
+        mvc.perform(nativeTckn(owner, FIRST_TCKN)).andExpect(status().isOk());
+        mvc.perform(nativeTckn(other, SECOND_TCKN)).andExpect(status().isOk());
+        String ingredient = "scrum133-" + UUID.randomUUID();
+        syntheticIngredients.add(ingredient);
+        jdbc.update("INSERT INTO active_ingredient(standard_name,name_tr) VALUES (?,?)", ingredient, ingredient);
+        long ingredientId = jdbc.queryForObject(
+                "SELECT ingredient_id FROM active_ingredient WHERE standard_name=?", Long.class, ingredient);
+        String active = profile + "/allergies/active";
+        String allergyBody = "{\"type\":\"ACTIVE\",\"activeIngredientId\":" + ingredientId + "}";
+        var added = mvc.perform(nativeJson(post(active), allergyBody)
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String allergyId = com.jayway.jsonpath.JsonPath.read(added.getContentAsString(), "$.items[0].entryId");
+        mvc.perform(delete(active + "/" + allergyId).header(AuthTransport.TOKEN_HEADER, other)
+                        .header(HttpHeaders.IF_MATCH, "\"0\"").header("X-Entry-Version", "1"))
+                .andExpect(status().isPreconditionFailed());
+        mvc.perform(nativeJson(put(profile + "/conditions/status"), "{\"status\":\"NONE_REPORTED\"}")
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("NONE_REPORTED"));
+        mvc.perform(nativeJson(put(personal), body).header(AuthTransport.TOKEN_HEADER, owner)
+                        .header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isOk()).andExpect(header().string(HttpHeaders.ETAG, "\"1\""));
+        mvc.perform(nativeJson(put(personal), body.replace("2000", "2001")).header(AuthTransport.TOKEN_HEADER, owner)
+                        .header(HttpHeaders.IF_MATCH, "\"1\""))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BIRTH_DATE_INVALID"));
+        mvc.perform(get(profile).header(AuthTransport.TOKEN_HEADER, other))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.demographics.version").value(0))
+                .andExpect(jsonPath("$.conditions.status").value("NOT_RECORDED"))
+                .andExpect(jsonPath("$.demographics.birthDate").isEmpty());
+        mvc.perform(nativeJson(put(personal), body).header(AuthTransport.TOKEN_HEADER, other)
+                        .header(HttpHeaders.IF_MATCH, "\"1\""))
+                .andExpect(status().isPreconditionFailed());
+        mvc.perform(post(AuthEndpoints.LOGOUT).header(AuthTransport.TOKEN_HEADER, owner))
+                .andExpect(status().isNoContent());
+        String reloggedOwner = nativeLogin(email);
+        mvc.perform(get(profile).header(AuthTransport.TOKEN_HEADER, reloggedOwner))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.demographics.version").value(1))
+                .andExpect(jsonPath("$.conditions.status").value("NONE_REPORTED"))
+                .andExpect(jsonPath("$.conditions.version").value(1))
+                .andExpect(jsonPath("$.demographics.birthDate").value("2000-02-29"))
+                .andExpect(jsonPath("$.demographics.age").isNumber())
+                .andExpect(jsonPath("$.demographics.sex").value("FEMALE"))
+                .andExpect(jsonPath("$.demographics.pregnant").value(false))
+                .andExpect(jsonPath("$.demographics.breastfeeding").isEmpty());
+        mvc.perform(get(active).header(AuthTransport.TOKEN_HEADER, reloggedOwner))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].activeIngredientId").value(ingredientId));
+        mvc.perform(delete(active + "/" + allergyId).header(AuthTransport.TOKEN_HEADER, reloggedOwner)
+                        .header(HttpHeaders.IF_MATCH, "\"1\"").header("X-Entry-Version", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(post(AuthEndpoints.LOGOUT).header(AuthTransport.TOKEN_HEADER, reloggedOwner))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(active).header(AuthTransport.TOKEN_HEADER, nativeLogin(email)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("NOT_RECORDED"))
+                .andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(nativeJson(put(personal), body.replace("FEMALE", "OTHER")).header(AuthTransport.TOKEN_HEADER, other)
+                        .header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("sex"));
+        mvc.perform(get(profile).header(AuthTransport.TOKEN_HEADER, other))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.demographics.version").value(0))
+                .andExpect(jsonPath("$.demographics.sex").isEmpty());
+    }
+
+
+    @Test
+    void allProfileSectionsSurviveRealSessionsAndEntryRemoval() throws Exception {
+        String email = registered();
+        String owner = nativeLogin(email);
+        String other = nativeLogin(registered());
+        mvc.perform(nativeTckn(owner, FIRST_TCKN)).andExpect(status().isOk());
+        mvc.perform(nativeTckn(other, SECOND_TCKN)).andExpect(status().isOk());
+
+        // Synthetic catalog adapter for persistence only. Live WHO remains a separate check.
+        long conditionId = 1234;
+        var condition = new ConditionCatalog.Category(conditionId, ConditionCatalog.MMS, ConditionCatalog.RELEASE,
+                ConditionCatalog.LANGUAGE, "1A00", "category", true, true, true, "Synthetic condition");
+        org.mockito.Mockito.when(conditions.find(conditionId, ConditionCatalog.RELEASE, ConditionCatalog.LANGUAGE))
+                .thenReturn(Optional.of(condition));
+        String label = "pa-" + UUID.randomUUID().toString().substring(0, 10);
+        long ingredient = insertCatalogRow("active_ingredient", "ingredient_id",
+                "INSERT INTO active_ingredient(standard_name,name_tr) VALUES (?,?)", label, label);
+        long dataset = insertCatalogRow("dataset_version", "dataset_version_id",
+                "INSERT INTO dataset_version(version_label) VALUES (?)", label);
+        long excipient = insertCatalogRow("excipient", "excipient_id",
+                "INSERT INTO excipient(standard_name,name_tr,dataset_version_id) VALUES (?,?,?)", label, label, dataset);
+        long form = insertCatalogRow("pharmaceutical_form", "form_id",
+                "INSERT INTO pharmaceutical_form(code,name_tr) VALUES (?,?)", label, label);
+        long unit = insertCatalogRow("unit", "unit_id",
+                "INSERT INTO unit(code,dimension,factor_to_base) VALUES (?,'MASS',1)", label);
+        long source = insertCatalogRow("source_document", "source_id", """
+                INSERT INTO source_document(document_type,title,url,document_version_date,access_date,last_review_date,file_sha256)
+                VALUES ('SMPC_KUB','Synthetic',?,'2026-01-01','2026-01-02','2026-01-03',?)
+                """, "https://example.invalid/" + label, "0".repeat(64));
+        long medication = insertCatalogRow("medication_product", "medication_id", """
+                INSERT INTO medication_product(product_name,form_id,is_combination,primary_source_id,dataset_version_id,
+                    validation_status,last_review_date) VALUES (?,?,0,?,?,'VERIFIED','2026-01-03')
+                """, label, form, source, dataset);
+        jdbc.update("INSERT INTO medication_source(medication_id,source_id) VALUES (?,?)", medication, source);
+        catalogCleanup.add(() -> jdbc.update("DELETE FROM medication_source WHERE medication_id=?", medication));
+        jdbc.update("""
+                INSERT INTO validation_record(medication_id,reviewer,review_date,outcome,checked_fields,dataset_version_id)
+                VALUES (?, 'Synthetic', '2026-01-03', 'APPROVED', JSON_ARRAY('record'), ?)
+                """, medication, dataset);
+        catalogCleanup.add(() -> jdbc.update("DELETE FROM validation_record WHERE medication_id=?", medication));
+
+        String base = "/api/v1/profile";
+        mvc.perform(nativeJson(put(base + "/demographics"),
+                        "{\"birthDate\":\"2000-02-29\",\"sex\":\"FEMALE\",\"pregnant\":true,\"breastfeeding\":false}")
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isOk());
+        String dose = """
+                {"doseValue":0.125,"doseUnitId":%d,"frequencyType":"REGULAR","doseCount":1,
+                 "intervalValue":2,"intervalUnit":"DAY"}
+                """.formatted(unit);
+        var fixtures = List.of(
+                new ProfileEntryFixture("/conditions", "{\"conditionId\":" + conditionId + "}", "conditionId", conditionId),
+                new ProfileEntryFixture("/allergies/active",
+                        "{\"type\":\"ACTIVE\",\"activeIngredientId\":" + ingredient + "}", "activeIngredientId", ingredient),
+                new ProfileEntryFixture("/allergies/excipient",
+                        "{\"type\":\"EXCIPIENT\",\"excipientId\":" + excipient + "}", "excipientId", excipient),
+                new ProfileEntryFixture("/medications", "{\"medicationId\":" + medication + "," + dose.substring(1),
+                        "medicationId", medication));
+        var entries = new ArrayList<String>();
+        for (var fixture : fixtures) {
+            String path = base + fixture.path();
+            var created = mvc.perform(nativeJson(post(path), fixture.body())
+                            .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
+                    .andExpect(status().isCreated()).andReturn().getResponse();
+            String id = com.jayway.jsonpath.JsonPath.read(created.getContentAsString(), "$.items[0].entryId");
+            entries.add(id);
+            mvc.perform(get(path).header(AuthTransport.TOKEN_HEADER, other))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+            mvc.perform(delete(path + "/" + id).header(AuthTransport.TOKEN_HEADER, other)
+                            .header(HttpHeaders.IF_MATCH, "\"0\"").header("X-Entry-Version", "1"))
+                    .andExpect(status().isPreconditionFailed());
+        }
+        String regimen = base + "/medications/" + entries.getLast();
+        mvc.perform(nativeJson(put(regimen), dose.replace("0.125", "0.5"))
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"1\"")
+                        .header("X-Entry-Version", "1"))
+                .andExpect(status().isOk());
+        mvc.perform(nativeJson(put(regimen), dose.replace("0.125", "0.0001"))
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"2\"")
+                        .header("X-Entry-Version", "2"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(AuthEndpoints.LOGOUT).header(AuthTransport.TOKEN_HEADER, owner))
+                .andExpect(status().isNoContent());
+
+        String reloaded = nativeLogin(email);
+        mvc.perform(get(base).header(AuthTransport.TOKEN_HEADER, reloaded))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.demographics.birthDate").value("2000-02-29"))
+                .andExpect(jsonPath("$.demographics.age").isNumber()).andExpect(jsonPath("$.demographics.sex").value("FEMALE"))
+                .andExpect(jsonPath("$.demographics.pregnant").value(true))
+                .andExpect(jsonPath("$.demographics.breastfeeding").value(false))
+                .andExpect(jsonPath("$.medications.items[0].doseValue").value(0.5))
+                .andExpect(jsonPath("$.medications.items[0].doseUnitId").value(unit))
+                .andExpect(jsonPath("$.medications.items[0].doseCount").value(1))
+                .andExpect(jsonPath("$.medications.items[0].intervalValue").value(2))
+                .andExpect(jsonPath("$.medications.items[0].intervalUnit").value("DAY"))
+                .andExpect(jsonPath("$.medications.items[0].frequencyType").value("REGULAR"));
+        for (int i = 0; i < fixtures.size(); i++) {
+            var fixture = fixtures.get(i);
+            String path = base + fixture.path();
+            String revision = fixture.path().equals("/medications") ? "2" : "1";
+            mvc.perform(get(path).header(AuthTransport.TOKEN_HEADER, reloaded))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[0]." + fixture.idField()).value(fixture.catalogId()));
+            mvc.perform(delete(path + "/" + entries.get(i)).header(AuthTransport.TOKEN_HEADER, reloaded)
+                            .header(HttpHeaders.IF_MATCH, "\"" + revision + "\"").header("X-Entry-Version", revision))
+                    .andExpect(status().isOk());
+        }
+        mvc.perform(post(AuthEndpoints.LOGOUT).header(AuthTransport.TOKEN_HEADER, reloaded))
+                .andExpect(status().isNoContent());
+        String afterRemoval = nativeLogin(email);
+        for (var fixture : fixtures) {
+            mvc.perform(get(base + fixture.path()).header(AuthTransport.TOKEN_HEADER, afterRemoval))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("NOT_RECORDED"))
+                    .andExpect(jsonPath("$.items").isEmpty());
+        }
+    }
+
+    // ---- SCRUM-134 active ingredient allergy assessment over the real chain ----
+
+    /**
+     * Real sessions, TCKN gate, encrypted profile and catalog rules together. Synthetic combination product;
+     * a technical regression, not a SCRUM-144 reference case.
+     */
+    @Test
+    void activeAllergyAssessmentUsesTheSessionPatientsProfileOverNativeAndWeb() throws Exception {
+        String email = registered();
+        String owner = nativeLogin(email);
+        String other = nativeLogin(registered());
+        mvc.perform(nativeTckn(owner, FIRST_TCKN)).andExpect(status().isOk());
+        mvc.perform(nativeTckn(other, SECOND_TCKN)).andExpect(status().isOk());
+
+        String label = "pa134-" + UUID.randomUUID().toString().substring(0, 10);
+        long first = insertCatalogRow("active_ingredient", "ingredient_id",
+                "INSERT INTO active_ingredient(standard_name,name_tr) VALUES (?,?)", label + "-a", label + "-a");
+        long second = insertCatalogRow("active_ingredient", "ingredient_id",
+                "INSERT INTO active_ingredient(standard_name,name_tr) VALUES (?,?)", label + "-b", label + "-b");
+        jdbc.update("UPDATE active_ingredient SET moiety_ingredient_id=ingredient_id WHERE ingredient_id IN (?,?)", first, second);
+        catalogCleanup.add(() -> jdbc.update(
+                "UPDATE active_ingredient SET moiety_ingredient_id=NULL WHERE ingredient_id IN (?,?)", first, second));
+        long dataset = insertCatalogRow("dataset_version", "dataset_version_id",
+                "INSERT INTO dataset_version(version_label) VALUES (?)", label);
+        long form = insertCatalogRow("pharmaceutical_form", "form_id",
+                "INSERT INTO pharmaceutical_form(code,name_tr) VALUES (?,?)", label, label);
+        long unit = insertCatalogRow("unit", "unit_id",
+                "INSERT INTO unit(code,dimension,factor_to_base) VALUES (?,'MASS',1)", label);
+        long source = insertCatalogRow("source_document", "source_id", """
+                INSERT INTO source_document(document_type,title,url,document_version_date,access_date,last_review_date,file_sha256)
+                VALUES ('SMPC_KUB','Synthetic',?,'2026-01-01','2026-01-02','2026-01-03',?)
+                """, "https://example.invalid/" + label, "0".repeat(64));
+        long medication = insertCatalogRow("medication_product", "medication_id", """
+                INSERT INTO medication_product(product_name,form_id,is_combination,primary_source_id,dataset_version_id,
+                    validation_status,last_review_date) VALUES (?,?,1,?,?,'VERIFIED','2026-01-03')
+                """, label, form, source, dataset);
+        jdbc.update("INSERT INTO medication_source(medication_id,source_id) VALUES (?,?)", medication, source);
+        catalogCleanup.add(() -> jdbc.update("DELETE FROM medication_source WHERE medication_id=?", medication));
+        for (long ingredient : List.of(first, second)) {
+            jdbc.update("""
+                    INSERT INTO medication_active_ingredient(medication_id, ingredient_id, strength_value, strength_unit_id,
+                      concentration_basis, strength_text_source, normalized_strength, source_id, source_section,
+                      verification_status, dataset_version_id)
+                    VALUES (?, ?, 1, ?, 'PER_UNIT_DOSE', '1 mg', 1, ?, '2', 'VERIFIED', ?)
+                    """, medication, ingredient, unit, source, dataset);
+        }
+        catalogCleanup.add(() -> jdbc.update("DELETE FROM medication_active_ingredient WHERE medication_id=?", medication));
+        jdbc.update("""
+                INSERT INTO validation_record(medication_id,reviewer,review_date,outcome,checked_fields,dataset_version_id)
+                VALUES (?, 'Synthetic', '2026-01-03', 'APPROVED', JSON_ARRAY('record','active_ingredients'), ?)
+                """, medication, dataset);
+        catalogCleanup.add(() -> jdbc.update("DELETE FROM validation_record WHERE medication_id=?", medication));
+
+        mvc.perform(nativeJson(post("/api/v1/profile/allergies/active"),
+                        "{\"type\":\"ACTIVE\",\"activeIngredientId\":" + second + "}")
+                        .header(AuthTransport.TOKEN_HEADER, owner).header(HttpHeaders.IF_MATCH, "\"0\""))
+                .andExpect(status().isCreated());
+
+        String path = ProfileEndpoints.ACTIVE_ALLERGY_ASSESSMENT;
+        String body = "{\"medicationId\":\"" + medication + "\",\"confirmed\":true}";
+        // Native: token only, no CSRF; the patient is the session's, never the body's.
+        mvc.perform(nativeJson(post(path), body).header(AuthTransport.TOKEN_HEADER, owner))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.assessmentStatus").value("COMPLETE"))
+                .andExpect(jsonPath("$.medication.id").value(Long.toString(medication)))
+                .andExpect(jsonPath("$.warnings.length()").value(1))
+                .andExpect(jsonPath("$.warnings[0].componentIngredientId").value(Long.toString(second)))
+                .andExpect(jsonPath("$.warnings[0].source.sourceId").value(Long.toString(source)))
+                .andExpect(jsonPath("$.checkedScope.checkedComponents.length()").value(2))
+                .andExpect(jsonPath("$.noMatch").isEmpty())
+                .andExpect(jsonPath("$.notice.code").value("INFORMATIONAL_USE_ONLY"))
+                .andExpect(jsonPath("$.notice.approved").value(false));
+        // The other patient is assessed on their own, empty, profile.
+        mvc.perform(nativeJson(post(path), body).header(AuthTransport.TOKEN_HEADER, other))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.warnings").isEmpty())
+                .andExpect(jsonPath("$.unavailableChecks[0].code").value("ALLERGY_LIST_NOT_RECORDED"));
+        mvc.perform(nativeJson(post(path), body).header(AuthTransport.TOKEN_HEADER, owner)
+                        .cookie(new Cookie(AuthTransport.SESSION_COOKIE, "x")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("MIXED_AUTH_TRANSPORT"));
+        mvc.perform(nativeJson(post(path), body))
+                .andExpect(status().isUnauthorized());
+
+        // Web: session cookie plus CSRF header; without the header the request is refused first.
+        WebSession web = csrf(webLogin(email));
+        mvc.perform(webJson(post(path), web, body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.assessmentStatus").value("COMPLETE"))
+                .andExpect(jsonPath("$.warnings[0].componentIngredientId").value(Long.toString(second)));
+        mvc.perform(webJson(post(path), web.withoutToken(), body))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+    }
+
+    private record ProfileEntryFixture(String path, String body, String idField, long catalogId) {}
+
+    private long insertCatalogRow(String table, String idColumn, String sql, Object... values) {
+        var key = new org.springframework.jdbc.support.GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement(sql, new String[]{idColumn});
+            for (int i = 0; i < values.length; i++) {
+                statement.setObject(i + 1, values[i]);
+            }
+            return statement;
+        }, key);
+        long id = java.util.Objects.requireNonNull(key.getKey()).longValue();
+        catalogCleanup.add(() -> jdbc.update("DELETE FROM " + table + " WHERE " + idColumn + "=?", id));
+        return id;
     }
 
     private static String tcknBody(String identifier) {

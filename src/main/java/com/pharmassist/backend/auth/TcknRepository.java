@@ -11,7 +11,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * No method returns a stored identifier or lookup hash.
  */
 @Repository
-class TcknRepository {
+class TcknRepository implements TcknRegistrationStatus {
 
     private final JdbcTemplate jdbc;
 
@@ -45,7 +45,9 @@ class TcknRepository {
     /**
      * Registration status for the authenticated account.
      */
-    boolean isRegistered(long accountId) {
+    @Override
+    public boolean isRegistered(long accountId) {
+        if (accountId <= 0) return false;
         Integer exists = jdbc.queryForObject("""
                 SELECT EXISTS (
                     SELECT 1

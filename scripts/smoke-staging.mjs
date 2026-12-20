@@ -221,6 +221,22 @@ const NOT_EXPOSED = [401, 403, 404];
 // An allowed preflight must be a successful response that carries the expected header: a 4xx/5xx
 // with the header must not pass.
 const corsAllowed = (res) => res.ok && res.status >= 200 && res.status < 300 && res.headers['access-control-allow-origin'] === ALLOWED_ORIGIN;
+// The raw Access-Control-Allow-Origin value is used only for the comparison. Output (console, evidence JSON,
+// report) gets one of three fixed phrases, never the server's text.
+const originState = (res) => {
+  const v = res.headers?.['access-control-allow-origin'];
+  if (v === undefined) return 'absent';
+  return v === ALLOWED_ORIGIN ? 'matches approved origin' : 'unexpected value';
+};
+const credentialsState = (res) => {
+  const v = res.headers?.['access-control-allow-credentials'];
+  return v === undefined ? 'absent' : v === 'true' ? 'true' : 'unexpected value';
+};
+const varyState = (res) => {
+  const v = res.headers?.vary;
+  return v === undefined ? 'absent' : /(^|,\s*)origin(\s*,|$)/i.test(v) ? 'includes Origin' : 'does not include Origin';
+};
+const hstsState = (v) => (v === undefined ? 'absent' : /^max-age=\d+(\s*;\s*includeSubDomains)?(\s*;\s*preload)?$/i.test(v.trim()) ? v.trim() : 'unexpected value');
 const corsDenied = (res) => res.ok && res.status === 403 && !res.headers['access-control-allow-origin']
   && res.headers['access-control-allow-credentials'] !== 'true';
 
@@ -270,7 +286,7 @@ async function main() {
     const refused = !plain.ok;
     const redirected = plain.ok && [301, 302, 307, 308].includes(plain.status) && loc.startsWith('https://');
     check('S5', 'Plain HTTP is refused or redirected to HTTPS', refused || redirected,
-      'redirect (301/302/307/308) to https:// or connection refused', plain.ok ? `${describe(plain)} location=${loc}` : `refused (${plain.error})`, '7');
+      'redirect (301/302/307/308) to https:// or connection refused', plain.ok ? `${describe(plain)} location=${loc === '' ? 'absent' : loc.startsWith(`https://${url.host}`) ? 'https, same host' : 'unexpected value'}` : `refused (${plain.error})`, '7');
 
     // S6 TLS
     const info = await tlsInfo();
@@ -279,7 +295,7 @@ async function main() {
     const legacyRejected = await tlsLegacyRejected();
     check('S6b', 'TLS 1.0/1.1 rejected', legacyRejected, 'handshake with TLS 1.0/1.1 fails', legacyRejected ? 'rejected' : 'accepted', '7');
     record('S6c', 'HSTS header (observation)', 'OBS', 'Strict-Transport-Security present (nice to have)',
-      health.headers?.['strict-transport-security'] ?? 'absent', '7');
+      hstsState(health.headers?.['strict-transport-security']), '7');
   } else {
     record('S5', 'HTTPS checks', 'SKIP', 'https base URL', `base URL is ${url.protocol}`, '7');
   }
@@ -288,11 +304,11 @@ async function main() {
   const preflight = (origin, p = '/api/ping') => request('OPTIONS', p, { headers: { Origin: origin, 'Access-Control-Request-Method': 'GET' } });
   const allowed = await preflight(ALLOWED_ORIGIN);
   check('S7', 'CORS preflight allowed for the configured origin', corsAllowed(allowed),
-    `HTTP 2xx and Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(allowed)} allow-origin=${allowed.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
+    `HTTP 2xx and Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(allowed)} allow-origin=${originState(allowed)}`, '7');
   for (const origin of DENIED_ORIGINS) {
     const denied = await preflight(origin);
     check('S8', `CORS preflight denied for ${origin}`, corsDenied(denied),
-      'HTTP 403 and no Access-Control-Allow-Origin header', `${describe(denied)} allow-origin=${denied.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
+      'HTTP 403 and no Access-Control-Allow-Origin header', `${describe(denied)} allow-origin=${originState(denied)}`, '7');
   }
   // S9: credentialed CORS is allowed (SCRUM-128), but only for the exact approved origin. A wildcard origin,
   // or Allow-Credentials: true on a response that does not echo exactly the approved origin, is a failure.
@@ -305,7 +321,7 @@ async function main() {
     badCors.map((r) => r.label).join(', ') || 'none', '7,8');
   record('S9b', 'Credentialed CORS and Vary on the allowed preflight (observation)', 'OBS',
     'Allow-Credentials: true and Vary: Origin when credentialed CORS is enabled',
-    `allow-credentials=${allowed.headers?.['access-control-allow-credentials'] ?? 'absent'} vary=${allowed.headers?.vary ?? 'absent'}`, '7');
+    `allow-credentials=${credentialsState(allowed)} vary=${varyState(allowed)}`, '7');
 
   // S10 actuator lock-down
   for (const p of ['/actuator/env', '/actuator/configprops', '/actuator/beans', '/actuator/heapdump', '/actuator/info', '/actuator/mappings', '/actuator/metrics', '/actuator/loggers']) {
@@ -391,14 +407,14 @@ async function medicationChecks(emptySearch) {
       '200, same id, verificationStatus present, clinical fields null, sources unverified', `${describe(det)} body=${brief(det)}`, '6');
     const cors = await request('OPTIONS', `/api/medications/${item.id}`, { headers: { Origin: ALLOWED_ORIGIN, 'Access-Control-Request-Method': 'GET' } });
     check('M9', 'CORS preflight on a medication route', corsAllowed(cors),
-      `HTTP 2xx and Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(cors)} allow-origin=${cors.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
+      `HTTP 2xx and Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(cors)} allow-origin=${originState(cors)}`, '7');
   } else {
     record('M7', `Search for "${SAMPLE_QUERY}" returns data`, 'FAIL', '>=1 item (needs seeded sample data on staging)',
       `${describe(hit)} items=${Array.isArray(hb?.items) ? hb.items.length : 'n/a'}: staging has no medication data (blocking defect)`, '6');
     record('M8', 'Details for an id returned by search', 'SKIP', 'needs M7', 'no id available', '6');
     const cors = await request('OPTIONS', '/api/medications/search', { headers: { Origin: ALLOWED_ORIGIN, 'Access-Control-Request-Method': 'GET' } });
     check('M9', 'CORS preflight on a medication route', corsAllowed(cors),
-      `HTTP 2xx and Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(cors)} allow-origin=${cors.headers?.['access-control-allow-origin'] ?? 'absent'}`, '7');
+      `HTTP 2xx and Access-Control-Allow-Origin: ${ALLOWED_ORIGIN}`, `${describe(cors)} allow-origin=${originState(cors)}`, '7');
   }
 }
 
