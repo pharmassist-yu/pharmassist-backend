@@ -1,0 +1,14 @@
+{
+  "name": "pharmassist-e2e-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "SCRUM-151 browser journeys against the hosted web build. Not part of the Maven build.",
+  "scripts": {
+    "test": "playwright test --trace off",
+    "test:headed": "playwright test --trace off --headed"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0",
+    "@types/node": "^22.0.0"
+  }
+}
