@@ -1,9 +1,16 @@
 # P-37c (SCRUM-149) Patient Registration, Login and Logout Test Report
 
-Status: **backend and client automated runs and the Android manual run are complete. One defect (D1) was found; its fix (client PR #27) is merged and was verified on an Android 15 phone emulator by the PR reviewer. Cookie, CSRF, refresh and logout checks for the web build come from SCRUM-140's QA (PR #28), not from a separate P-37c web run.** Updated 20 Dec 2026. Plan: `P-37c-patient-auth-test-plan.md` (project files).
+Status: **backend and client automated runs and the Android manual run are complete. One defect (D1) was found; its fix (client PR #27) is merged and was verified on an Android 15 phone emulator by the PR reviewer. Cookie, CSRF, refresh, logout and denied-access checks for the live web build come from the SCRUM-140 smoke summary (commit 2d8be34), not from a separate P-37c web run.** Updated 20 Dec 2026.
+
+## Summary by acceptance criterion
+| Acceptance criterion | Verdict | Open items |
+|---|---|---|
+| AC1: valid users can sign in; invalid inputs, duplicates and self-assigned roles are rejected | **Met** on the backend (full suite on `main` 6dd84cc), the client (24 service tests) and an Android emulator run against staging | None. The role case has no UI path and is proven by backend tests only |
+| AC2: expired or revoked sessions cannot reach protected routes; polling never extends the idle deadline | **Met on the backend**; client behaviour rests on code review | G3 (no automated client check that no timer calls `/activity`); G4 (expiry and revocation proven on `GET /api/v1/profile` and `PUT /api/v1/profile/tckn`, not per route on the other profile routes) |
+| AC3: logout clears sensitive client state; account switching cannot expose a previous profile | **Met** (web evidence from SCRUM-135 and SCRUM-140, Android run, client tests). D1 (no phone-layout logout for a patient without a TCKN) was found and fixed by client PR #27 | The SCRUM-140 live smoke summary is not yet posted where it can be linked (G6) |
 
 ## 0. Result of the full backend run on main (run by the tester on a local Docker fixture)
-Backend `main` **6dd84cc** in a detached worktree, `scripts/verify-privilege-separation.ps1 -RunMaven -DataRepository <data repo>` against a disposable MySQL 8.4 (V1–V9, TLS, restricted accounts):
+Backend `main` **6dd84cc** (`main` has since moved to 30b74c6, which only adds a PDF under `docs/`; no code change) in a detached worktree, `scripts/verify-privilege-separation.ps1 -RunMaven -DataRepository <data repo>` against a disposable MySQL 8.4 (V1–V9, TLS, restricted accounts):
 - `mvnw clean verify`: exit 0, **Tests run: 1335, Failures: 0, Errors: 0, Skipped: 0**.
 - Fresh surefire reports exist for all **28 authentication test classes** in `src/test/java/com/pharmassist/backend/auth/` (the 29th file there, `AuthSecurityTestSupport`, is a support class with no tests). They include the database-backed `AuthenticationFlowTest`, `SessionPersistenceTest`, `TcknServiceIntegrationTest`, `TcknRateLimitIntegrationTest` and `TcknSchemaTest`, plus `ProfileSecurityHttpTest` and `ProfileAccessWiringTest`.
 - The script's SCRUM-119 import, SCRUM-112 search and SCRUM-113 details acceptance steps also passed.
@@ -14,7 +21,7 @@ Backend `main` **6dd84cc** in a detached worktree, `scripts/verify-privilege-sep
 ## 1. Other runs
 | Run | Where | Result |
 |---|---|---|
-| Client `npm run test:authentication` (24 tests), client `main` 7c5e9a3 | cloud container, Node | **24 pass, 0 fail** |
+| Client `npm run test:authentication` (24 tests), run on client `main` 7c5e9a3 and again on `main` 2d8be34 (which contains PRs #25, #27 and #28) | cloud container, Node | **24 pass, 0 fail** both times |
 | Backend authentication tests that need no database (169 tests in 12 classes), backend `main` a25374d | cloud container, JDK 21, no Docker | **169 pass, 0 fail, 0 skipped** |
 | Android manual run (section 2b), client `main` fc8457a, staging backend | Android emulator, Expo Go | Pass except D1 |
 
@@ -35,7 +42,7 @@ Status wording: **Pass (suite)** = covered by the full backend run in section 0 
 | NFR-3.4 login throttling | L4 | `RateLimitTest`, `AuthenticationFlowTest` rate-limit cases, `AuthServiceTest.aBlockedLoginComputesNoHash`; Android step 6 | Pass (suite); Pass (run); Android: after repeated failed logins the app showed a "Çok fazla … deneme" (too many attempts) message (partial wording recorded) |
 | AC2 expired session rejected | S1 | `AuthSessionGuardTest.idleDeadlineBoundary`, `AuthTimeTest` (29:59 valid, 30:00 expired); `AuthenticationFlowTest.aSessionIdleFor29Minutes59Seconds…`; W12 (31 min) | Pass (suite); Pass (run); W12 Reported pass |
 | AC2 revoked/inactive session rejected | S4 | `AuthSessionGuardTest.revokedInactiveOrChangedSessionsAreRejected`; `AuthenticationFlowTest.anInactiveAccountLosesItsSessions…` | Pass (suite); Pass (run). Deleting the session row while the client is in use was not tested |
-| AC2 polling never extends the deadline | S2 | `AuthenticationFlowTest.meCsrfAndPollingDoNotRenewTheDeadlineButActivityDoes`; client activity throttle (`reportActivity`, 60 s); W11 | Backend: Pass (suite). `AuthenticationFlowTest.meCsrfAndPollingDoNotRenewTheDeadlineButActivityDoes` shows that polling does not extend the idle deadline and `POST /activity` does. Client: the conclusion that it sends `/activity` only from user input (at most once per 60 s) and not from a timer rests on **code review** of `AuthContext.tsx` (a throttle and no interval), not on an automated test or a network capture. W11 Reported pass |
+| AC2 polling never extends the deadline | S2 | `AuthenticationFlowTest.meCsrfAndPollingDoNotRenewTheDeadlineButActivityDoes`; client activity throttle (`reportActivity`, 60 s); W11 | Backend: Pass (suite): that test shows that polling does not extend the idle deadline and `POST /activity` does. Client: the conclusion that it sends `/activity` only from user input (at most once per 60 s) and not from a timer rests on **code review** of `AuthContext.tsx` (a throttle and no interval), not on an automated test or a network capture. W11 Reported pass |
 | AC2 expired session can't be renewed | S5 | `AuthenticationFlowTest.anExpiredSessionCannotBeRenewedByActivity`, `renewalIsAtomic…` | Pass (suite) |
 | AC2 protected routes beyond `/me` | S3 | `AuthControllerHttpTest.protectedEndpointsRequireASession`, `PatientTcknGateHttpTest`, `ProfileSecurityHttpTest`, `ProfileAccessWiringTest` | Pass (suite) for these routes: `PatientTcknGateHttpTest.expiredSessionIsRejectedBeforeTcknLookup` (`GET /api/v1/profile`, session idle 1801 s → 401 `SESSION_EXPIRED`, session invalidated), `PatientTcknGateHttpTest.inactiveAccountIsRejectedBeforeTcknLookup` (`GET /api/v1/profile` → 401), `TcknControllerHttpTest.expiredSessionCannotRegister` and `inactiveAccountCannotRegister` (`PUT /api/v1/profile/tckn`). `AuthSessionGuardTest.revokedInactiveOrChangedSessionsAreRejected` covers the revoked/inactive/changed-role cases at guard level. The session guard is a global filter (`SecurityConfiguration`), but there is **no per-route expiry or revocation test for the other profile routes** (lists such as conditions, allergies and medications); see G4 |
 | AC3 logout clears server session + cookie/token | O1 | `AuthenticationFlowTest.webLogoutRequires…`; client "successful logout revokes and clears credentials"; W06, I04; Android steps 7–10 | Pass (suite); Pass (run, client); Pass (Android, tablet layout, see D1) |
@@ -45,7 +52,7 @@ Status wording: **Pass (suite)** = covered by the full backend run in section 0 
 | Credentials never logged | — | `AuthenticationFlowTest.credentialsAndSessionIdsNeverAppearInTheLog` | Pass (suite) |
 
 ## 2b. Android manual run (tester, 19 Dec 2026, Android emulator, Expo Go, staging backend)
-Client `main` fc8457a, backend staging (Render, `main` with V5–V9). Synthetic accounts only. Results as reported by the tester; no screenshots collected.
+Client `main` fc8457a, backend staging (Render, `main` with V5–V9; the exact deployed backend revision at the time was not recorded, the staging README lists a25374d as the last verified release). Device: emulator, Expo Go (version not recorded). Synthetic accounts only. Results as reported by the tester; no screenshots collected.
 
 | Step | Plan ID | Result |
 |---|---|---|
@@ -60,10 +67,19 @@ Client `main` fc8457a, backend staging (Render, `main` with V5–V9). Synthetic 
 | 12 Offline logout: warning "Oturum sunucudan kapatılamadı" and button "Çıkış işlemini tekrar dene" shown; after closing and reopening while still offline the user stays logged out and the warning remains | O2 | Pass (an earlier duplicate-email message came from the register screen being opened by mistake) |
 
 ## 2c. Web build on staging (evidence from SCRUM-140, not re-run for P-37c)
-Two sources, with different scope:
-- **Client PR #28** (SCRUM-140, merged 19 Dec): the PR description records manual incognito QA of the exported web build through a local same-origin proxy that forwards `/api/*` to the staging backend. It reports: session cookie `__Host-pharmassist_session` with `Path=/; Secure; HttpOnly; SameSite=Strict`; no tokens in `localStorage` or `sessionStorage`; session restored after a browser refresh (F5); `X-CSRF-TOKEN` sent on mutating requests; logout and denied access to protected routes; synthetic profile persistence; and no horizontal overflow at 360 px. This was **not** on the live Vercel address.
-- **SCRUM-140 comment, 20 Dec (live Vercel staging check):** a synthetic patient checked `/medication-search` and a medication details page at 360 px and 1440 px (no horizontal overflow, quick search and the reject button worked). API re-check: `GET /api/ping` → 200, **unauthenticated `GET /api/v1/auth/me` → 401 `UNAUTHENTICATED`**, Render health check → 200 `UP`. That comment does **not** mention cookie flags, CSRF, refresh, logout or protected-route denial on the live address.
-So cookie flags, CSRF, session after refresh, logout and protected-route denial are reported only for the proxied QA in PR #28. As of 20 Dec, no written smoke summary covering those items on the live Vercel address has been posted to SCRUM-140 or to PR #28; a link to one can be added here once it exists. The live Vercel address was checked for the pages and API calls above plus the 401 for an unauthenticated `/me`. These results were not independently re-run in the P-37c session.
+Sources:
+- **Live Vercel smoke summary (SCRUM-140, 20 Dec 2026).** Deployed build `https://pharmassist-web-staging.vercel.app`, commit `2d8be34c0f002d246581e10327dd3c025d0241b6` (the merge of client PR #27 on `main`, which also contains PR #28). Reported results, from a live incognito run:
+  - Missing static JS path returns a real `404` (not HTML); `/medication-search` returns 200 with `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`; `/api/ping` returns 200 with `no-store` caching.
+  - Register, TCKN and login: pass. Session cookie `__Host-pharmassist_session` is `HttpOnly; Secure; SameSite=Strict`; no token in `localStorage` or `sessionStorage`.
+  - Saving a synthetic profile and a browser refresh (F5): pass. The `me` → `csrf` → `profile` sequence kept the session, and mutating requests after the refresh returned 200 with `X-CSRF-TOKEN`.
+  - Direct-route refresh (`/health-profile`, `/medications/5?q=Parol`): pass, no 404.
+  - Logout and denied access: `POST /api/v1/auth/logout` returned 204, then `me` returned 401, and protected routes redirected to the login screen.
+  - Product confirmation and allergy assessment (SCRUM-139): pass.
+  - **Where it is recorded:** the summary was supplied to the report author as text. As of 20 Dec it is not posted as a comment on SCRUM-140 or on PR #28 (link to be added here once it is). The browser used is not stated in it.
+- **SCRUM-140 comment, 20 Dec (AycanKurt):** live check of `/medication-search` and a details page at 360 px and 1440 px, and an API re-check: `GET /api/ping` → 200, **unauthenticated `GET /api/v1/auth/me` → 401 `UNAUTHENTICATED`**, Render health → 200 `UP`.
+- **Client PR #28 description:** manual incognito QA of the exported web build through a local same-origin proxy to the staging backend, with the same cookie, CSRF, refresh, logout and denied-access checks.
+
+These web results are reported by their authors. They were not re-run in the P-37c session, and the cookie and CSRF details were not captured as screenshots or network logs in this report.
 
 ## 3. Gaps
 | # | Gap | Requirement | Status / suggested action |
@@ -73,7 +89,12 @@ So cookie flags, CSRF, session after refresh, logout and protected-route denial 
 | G3 | No automated client test or network capture showing that `/activity` is never sent from a timer | AC2 | Open (evidence is code review only). Optional: a fake-timer test, or a network log over a few idle minutes |
 | G4 | No per-route test that an expired or revoked session is rejected on the other protected profile routes | AC2 | **Partly open.** Covered: `GET /api/v1/profile` and `PUT /api/v1/profile/tckn` (section 2, S3). Not covered per route: the profile list routes. The global session guard applies to them, but no test proves it. Left open |
 | G5 | Persisted profile data and `tcknRegistered` after logout/account switch (client PR #25) | AC3 | **Closed**: PR #25 merged on 19 Dec; the Android run used a build that includes it (O3 above) |
-| G6 | Web build on the staging Vercel site (`https://pharmassist-web-staging.vercel.app`): cookie flags, CSRF header, session after refresh, logout, denied access to a protected route | AC1–AC3 | **Covered by SCRUM-140, not re-run for P-37c.** See section 2c |
+| G6 | Web build on the staging Vercel site: cookie flags, CSRF header, session after refresh, logout, denied access to a protected route | AC1–AC3 | **Covered by the SCRUM-140 live smoke summary (commit `2d8be34`, section 2c); not re-run for P-37c.** Open item: post that summary on SCRUM-140 or PR #28 and link it here |
+
+## 3b. Not covered or not claimed
+- Plan cases without evidence in this report: Turkish-character round trip in names and passwords (R6, beyond what `AccountInputTest` asserts), a web login without CSRF retried by the client (L3, covered only by client service tests), mixed-transport requests from the client (L5), deleting a session row while the client is in use (S4, client side), the 15-minute lock expiring on the client.
+- Platforms: no physical Android device and no Safari; iOS and the local web run are taken from SCRUM-135's evidence (physical iPhone via Expo Go, web in a browser) and were not re-run.
+- Load, penetration and account-closure tests are out of scope for P-37c.
 
 ## 4. Defects
 **D1 (found by the tester on the Android emulator, cause confirmed by reading client `main` fc8457a): no logout control on the phone layout for a patient who has not registered a TCKN.** No JIRA issue key is recorded for it in this report.
@@ -100,3 +121,4 @@ The data repo script step needs Python with `mysql-connector-python` (`source/sa
 - Use fresh synthetic emails (`p37c-<n>@example.invalid`); clear `auth_rate_limit` on the local database between lockout runs.
 - To age a session: `UPDATE auth_session_activity SET last_activity_at = UTC_TIMESTAMP(6) - INTERVAL 30 MINUTE WHERE …` (local database only).
 - Evidence must not contain real emails, passwords, cookies, session IDs, TCKNs or IP addresses.
+- The manual runs created synthetic accounts (`p37c-…@example.invalid`) in the staging database. There is no account-deletion endpoint (account closure is out of scope), so they remain; note the prefix if staging is ever cleaned up.
