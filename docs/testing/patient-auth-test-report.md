@@ -75,7 +75,7 @@ Sources:
   - Direct-route refresh (`/health-profile`, `/medications/5?q=Parol`): pass, no 404.
   - Logout and denied access: `POST /api/v1/auth/logout` returned 204, then `me` returned 401, and protected routes redirected to the login screen.
   - Product confirmation and allergy assessment (SCRUM-139): pass.
-  - **Where it is recorded:** the summary was supplied to the report author as text. As of 20 Dec it is not posted as a comment on SCRUM-140 or on PR #28 (link to be added here once it is). The browser used is not stated in it.
+  - **Where it is recorded:** the summary was supplied to the report author as text. The SCRUM-140 comment that records the live run is [SCRUM-140, comment 10077](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-140?focusedCommentId=10077). It states screen-size and API checks (`/api/ping` 200, unauthenticated `/auth/me` 401, Render health 200); the cookie, CSRF, refresh and logout results above are as reported in the summary text and in client PR #28. The browser used is not stated in it.
 - **SCRUM-140 comment, 20 Dec (AycanKurt):** live check of `/medication-search` and a details page at 360 px and 1440 px, and an API re-check: `GET /api/ping` → 200, **unauthenticated `GET /api/v1/auth/me` → 401 `UNAUTHENTICATED`**, Render health → 200 `UP`.
 - **Client PR #28 description:** manual incognito QA of the exported web build through a local same-origin proxy to the staging backend, with the same cookie, CSRF, refresh, logout and denied-access checks.
 
@@ -89,7 +89,7 @@ These web results are reported by their authors. They were not re-run in the P-3
 | G3 | No automated client test or network capture showing that `/activity` is never sent from a timer | AC2 | Open (evidence is code review only). Optional: a fake-timer test, or a network log over a few idle minutes |
 | G4 | No per-route test that an expired or revoked session is rejected on the other protected profile routes | AC2 | **Partly open.** Covered: `GET /api/v1/profile` and `PUT /api/v1/profile/tckn` (section 2, S3). Not covered per route: the profile list routes. The global session guard applies to them, but no test proves it. Left open |
 | G5 | Persisted profile data and `tcknRegistered` after logout/account switch (client PR #25) | AC3 | **Closed**: PR #25 merged on 19 Dec; the Android run used a build that includes it (O3 above) |
-| G6 | Web build on the staging Vercel site: cookie flags, CSRF header, session after refresh, logout, denied access to a protected route | AC1–AC3 | **Covered by the SCRUM-140 live smoke summary (commit `2d8be34`, section 2c); not re-run for P-37c.** Open item: post that summary on SCRUM-140 or PR #28 and link it here |
+| G6 | Web build on the staging Vercel site: cookie flags, CSRF header, session after refresh, logout, denied access to a protected route | AC1–AC3 | **Covered by the SCRUM-140 live smoke summary (commit `2d8be34`, section 2c); not re-run for P-37c.** Live record: [SCRUM-140 comment](https://stu-team-mnqnew35.atlassian.net/browse/SCRUM-140?focusedCommentId=10077). |
 
 ## 3b. Not covered or not claimed
 - Plan cases without evidence in this report: Turkish-character round trip in names and passwords (R6, beyond what `AccountInputTest` asserts), a web login without CSRF retried by the client (L3, covered only by client service tests), mixed-transport requests from the client (L5), deleting a session row while the client is in use (S4, client side), the 15-minute lock expiring on the client.
