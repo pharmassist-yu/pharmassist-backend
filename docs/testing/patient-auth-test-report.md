@@ -7,7 +7,7 @@ Status: **backend and client automated runs and the Android manual run are compl
 |---|---|---|
 | AC1: valid users can sign in; invalid inputs, duplicates and self-assigned roles are rejected | **Met** on the backend (full suite on `main` 6dd84cc), the client (24 service tests) and an Android emulator run against staging | None. The role case has no UI path and is proven by backend tests only |
 | AC2: expired or revoked sessions cannot reach protected routes; polling never extends the idle deadline | **Met on the backend**; client behaviour rests on code review | G3 (no automated client check that no timer calls `/activity`); G4 (expiry and revocation proven on `GET /api/v1/profile` and `PUT /api/v1/profile/tckn`, not per route on the other profile routes) |
-| AC3: logout clears sensitive client state; account switching cannot expose a previous profile | **Met** (web evidence from SCRUM-135 and SCRUM-140, Android run, client tests). D1 (no phone-layout logout for a patient without a TCKN) was found and fixed by client PR #27 | The SCRUM-140 live smoke summary is not yet posted where it can be linked (G6) |
+| AC3: logout clears sensitive client state; account switching cannot expose a previous profile | **Met** (web evidence from SCRUM-135 and SCRUM-140, Android run, client tests). D1 (no phone-layout logout for a patient without a TCKN) was found and fixed by client PR #27 | The cookie, CSRF, refresh and logout results for the live web build are reported by their authors and were not re-run for P-37c (G6) |
 
 ## 0. Result of the full backend run on main (run by the tester on a local Docker fixture)
 Backend `main` **6dd84cc** (`main` has since moved to 30b74c6, which only adds a PDF under `docs/`; no code change) in a detached worktree, `scripts/verify-privilege-separation.ps1 -RunMaven -DataRepository <data repo>` against a disposable MySQL 8.4 (V1–V9, TLS, restricted accounts):
@@ -117,7 +117,7 @@ scripts\verify-privilege-separation.ps1 -RunMaven -DataRepository <path to the d
 The data repo script step needs Python with `mysql-connector-python` (`source/sample_import/requirements.txt`).
 
 ## 6. Retest notes
-- Re-pull both repositories before a run; the client has moved since the run (PRs #25 and #27 are merged).
+- Re-pull both repositories before a run; the client has moved since the Android run (PR #27 is merged since then).
 - Use fresh synthetic emails (`p37c-<n>@example.invalid`); clear `auth_rate_limit` on the local database between lockout runs.
 - To age a session: `UPDATE auth_session_activity SET last_activity_at = UTC_TIMESTAMP(6) - INTERVAL 30 MINUTE WHERE …` (local database only).
 - Evidence must not contain real emails, passwords, cookies, session IDs, TCKNs or IP addresses.
