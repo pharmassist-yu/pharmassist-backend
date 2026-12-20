@@ -36,7 +36,7 @@ OBS  I03   Logout of one session leaves A's other session valid -- HTTP 200 (doc
 # SCRUM-151 e2e API journey 2026122016375d23
 
 Transport **native**, base `https://pharmassist-backend-staging.onrender.com`, run type **cold**, started 2026-12-20T16:37:07.334Z.
-Client commit: to fill in. Backend commit: to fill in.
+Client commit: not recorded at run time (native API script). Backend commit: a25374d (deployed staging revision).
 
 First request took 8561 ms, so the service was **cold** when the run started.
 
