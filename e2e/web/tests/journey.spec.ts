@@ -1,6 +1,6 @@
 // P-37d AC1: registration, TCKN, profile reload, Turkish name search, details, confirmation, warning, logout.
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import { CONFIRM, REJECT, WARNING_TITLE, addAllergy, assessmentRequests, maskTckn, newAccount, uiSearch } from './support';
+import { CONFIRM, REJECT, WARNING_TITLE, assessmentRequests, maskTckn, modalSave, newAccount, uiOpenAllergyEditor, uiSearch } from './support';
 
 const acc = newAccount('journey');
 const QUERY = process.env.E2E_QUERY ?? 'parol';
@@ -23,7 +23,7 @@ test.describe.serial('Journey @narrow', () => {
     await page.getByLabel('Şifre', { exact: true }).fill(acc.password);
     await page.getByLabel('Şifre Tekrarı', { exact: true }).fill(acc.password);
     await page.getByRole('button', { name: 'Kayıt Ol', exact: true }).click();
-    await expect(page.getByText('Hesabınız başarıyla oluşturuldu.')).toBeVisible();
+    await expect(page.getByText(/Hesabınız (başarıyla )?oluşturuldu/)).toBeVisible();
     await page.screenshot({ path: `results/${test.info().project.name}-J01-registered.png` });
   });
 
@@ -43,9 +43,13 @@ test.describe.serial('Journey @narrow', () => {
     await page.screenshot({ path: `results/${test.info().project.name}-J03-profile-after-tckn-${maskTckn(acc.tckn).replace(/\*/g, 'x')}.png` });
   });
 
-  test('J04-J05 allergy saved, survives a reload', async ({ baseURL }) => {
+  test('J04-J05 allergy saved through the UI, survives a reload', async () => {
     await page.goto('/health-profile');
-    await addAllergy(context, baseURL!, INGREDIENT);
+    await uiOpenAllergyEditor(page, INGREDIENT);
+    const saved = page.waitForResponse((r) => r.url().includes('/api/v1/profile/allergies/active') && r.request().method() === 'POST');
+    await modalSave(page).click();
+    expect((await saved).status(), 'allergy POST').toBe(201);
+    await expect(page.getByText('Değişiklikler kaydedildi.')).toBeVisible();
     await page.reload(); // J05: session restored from the cookie, still on the profile
     await expect(page).toHaveURL(/\/health-profile/);
     await expect(page.getByText(new RegExp(INGREDIENT, 'i')).first()).toBeVisible();
@@ -75,6 +79,13 @@ test.describe.serial('Journey @narrow', () => {
     expect(Object.keys(body).sort()).toEqual(['confirmed', 'medicationId']);
     expect(body.confirmed).toBe(true);
     await page.screenshot({ path: `results/${test.info().project.name}-J10-warning.png`, fullPage: true });
+  });
+
+  test('J11 active-ingredient search finds the product by its ingredient', async () => {
+    await uiSearch(page, INGREDIENT, 'Etken Madde');
+    await expect(page.getByLabel(/detaylarını görüntüle/).first()).toBeVisible();
+    await expect(page.getByText(new RegExp(`Etken Madde:.*${INGREDIENT}`, 'i')).first()).toBeVisible();
+    await page.screenshot({ path: `results/${test.info().project.name}-J11-ingredient-search.png` });
   });
 
   test('J12 logout clears the session', async () => {

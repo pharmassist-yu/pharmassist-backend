@@ -82,8 +82,9 @@ export async function uiLogin(page: Page, acc: Account) {
   await expect(page).toHaveURL(/\/(home|tckn-registration|health-profile)/);
 }
 
-export async function uiSearch(page: Page, query: string) {
+export async function uiSearch(page: Page, query: string, filter?: 'Etken Madde' | 'İlaç Adı') {
   await page.goto('/medication-search');
+  if (filter) await page.getByLabel(`${filter} filtresini seç`).click();
   const box = page.getByLabel('İlaç adı veya etken madde arama alanı');
   await box.fill(query);
   await box.press('Enter');
@@ -99,3 +100,16 @@ export const assessmentRequests = (page: Page) => {
   });
   return seen;
 };
+
+/** Opens the active-ingredient allergy editor on /health-profile and picks the ingredient (does not save). */
+export async function uiOpenAllergyEditor(page: Page, ingredient: string) {
+  // Cards on the page: conditions, active-ingredient allergies, excipient allergies, medications.
+  // force: on web the whole profile screen sits inside a TouchableWithoutFeedback with disabled={Platform.OS === 'web'},
+  // which renders aria-disabled="true" on the container (defect D-A11Y-1 in the report). The button itself works.
+  await page.getByRole('button', { name: 'Ekle', exact: true }).nth(1).click({ force: true });
+  await expect(page.getByText('Etken madde alerjisi ekle')).toBeVisible();
+  await page.getByLabel('Etken madde alerjisi ara').fill(ingredient);
+  await page.getByRole('radio', { name: new RegExp(ingredient, 'i') }).first().click();
+}
+
+export const modalSave = (page: Page) => page.getByRole('button', { name: 'Kaydet', exact: true }).last();

@@ -17,7 +17,7 @@ Status: **executed, 20 Dec 2026; two follow-ups open: a true cold-start run, and
 | Acceptance criterion | Verdict | Evidence |
 |---|---|---|
 | AC1 Registration, TCKN, profile reload, Turkish name and ingredient search, details, confirmation, warning, logout | **Met for web (API and browser), on the Android emulator and on iOS (the last two tester-reported, no screenshots)** | API: sections 3.1, 3.2. Browser: section 3.3 |
-| AC2 Two-account isolation, no results, retries, stale data | **Met for isolation, no results and the search retry; stale data met at API level only; retry after a failed save or assessment and the 429 UI not separately tested (the tester's checklist step 7 covered the search retry on Android and iOS)** | I01, I01a, I01b, S01, S01a, S01b, N01, R01 |
+| AC2 Two-account isolation, no results, retries, stale data | **Met for isolation, no results, stale data (API and browser) and the retries of search, profile save and risk assessment (browser, desktop); the 429 UI is not tested (the tester's checklist step 7 covered the search retry on Android and iOS)** | I01, I01a, I01b, S01, S01a, S01b, S01-UI, N01, R01, R04, R05 |
 | AC3 Untested devices and failed cases explicit; critical access failure or missed warning blocks the flow | **No failed case and no missed warning in the cases run.** Untested devices listed in section 6 | J10, J10a, A01–A02, section 6 |
 
 ## 3. What was run
@@ -50,10 +50,13 @@ Status: **executed, 20 Dec 2026; two follow-ups open: a true cold-start run, and
 ### 3.3 Browser journeys (Playwright, `e2e/web`)
 | Spec | Project | Result |
 |---|---|---|
-| `journey.spec.ts` J01–J12: register through the UI, login, direct `/health-profile` redirects to TCKN, TCKN entered and not shown back, allergy saved and the page reloaded, search "parol", details, reject sends no request, confirm sends exactly `{medicationId, confirmed:true}` and shows "Kayıtlı etken madde alerjinizle eşleşme bulundu", logout and denied access | desktop 1280×800 | **5 of 5 pass** |
-| same | narrow 390×844 | **5 of 5 pass** |
+| `journey.spec.ts` J01–J12: register through the UI, login, direct `/health-profile` redirects to TCKN, TCKN entered and not shown back, **allergy added through the profile UI (editor, catalog pick, Kaydet; POST 201)** and the page reloaded, search "parol", details, reject sends no request, confirm sends exactly `{medicationId, confirmed:true}` and shows "Kayıtlı etken madde alerjinizle eşleşme bulundu", **J11 search with the "Etken Madde" filter finds products by ingredient**, logout and denied access | desktop 1280×800 | **6 of 6 pass** |
+| same | narrow 390×844 | **6 of 6 pass** |
 | `isolation-resilience.spec.ts` I01 and S03: A warns, A logs out, B logs in on the same browser: no allergy of A on B's profile and no warning for B | desktop | **Pass** |
 | N01 (explicit "Sonuç bulunamadı" empty state, no alert), R01 (search request aborted: "Aramayı tekrar dene" appears and works once restored) | desktop | **Pass** |
+| `profile-stale-retry.spec.ts` **S01-UI**: session 1 opens the allergy editor, session 2 (same account) adds another allergy, session 1 saves: server answers 412, the UI shows "Kayıt sunucuda değişmiş olabilir", keeps the draft, and "Güncel listeyi getir (taslağı koru)" shows session 2's allergy | desktop | **Pass** |
+| **R04**: the profile save request is aborted: an alert shows and the draft is kept; after the network returns, the same Kaydet succeeds (POST 201) | desktop | **Pass** |
+| **R05**: the risk-assessment request is aborted: "Alerji kontrolünü tekrar dene" appears and the warning title is **not** shown (a failed check never looks like "no warning"); retry then shows the warning | desktop | **Pass** |
 
 Screenshots are in `docs/evidence/scrum-151/`, named `desktop-…` or `narrow-…`: registration, TCKN status, reload (saved allergy visible), search, warning, logout (login screen), account B without a warning, no results, failed search. The TCKN number is never shown in them; the synthetic e-mail address is.
 
@@ -75,7 +78,9 @@ Screenshots are in `docs/evidence/scrum-151/`, named `desktop-…` or `narrow-�
 These come from a cloud container in a different region than the users; they are not NFR evidence. No cold-start timing is recorded here, because no run hit a sleeping service.
 
 ## 5. Findings
-No defect was found in the cases run. Observations for the team:
+No blocking defect was found in the cases run. One accessibility defect and some observations for the team:
+0. **D-A11Y-1 (low to medium, web only): the whole Sağlık Profili screen is exposed as `aria-disabled="true"`.** `src/app/(app)/health-profile.tsx` wraps the screen in a `TouchableWithoutFeedback` with `disabled={Platform.OS === 'web'}`; react-native-web renders that as `aria-disabled="true"` on a container that holds every field and button. Mouse users are unaffected, but assistive technology can announce the form as disabled, and Playwright's normal `click()` on "Ekle" waits forever (my tests use `force: true` for that one click). Found while adding the UI allergy save. Suggested fix: do not set `disabled` on that wrapper on web (render a plain `View` there). Not filed in JIRA by me.
+0b. **Registration success text.** My first runs saw "Hesabınız başarıyla oluşturuldu."; a later run saw "Hesabınız oluşturuldu. Şimdi giriş yapabilirsiniz." on the login screen. The test now accepts both. If the web build was redeployed between runs, re-check the Vercel production commit before the final run.
 1. **Staging can only show `INCOMPLETE`.** The warning shows (verified in the UI), but a `COMPLETE` result and the no-match message cannot occur on staging because catalog records are unverified. Those paths have unit-test evidence only (client `productVerificationWorkflow`, backend `ActiveAllergyRulesTest`) and must be labelled that way in SCRUM-152.
 2. **Vercel was deployed from a laptop** (CLI, no Git link). The commit label is trustworthy only as far as Emirhan's checkout was clean. Redeploys can change the build without a PR.
 3. **Synthetic accounts on shared staging.** Each full script run creates 2 accounts (the tester's second run added 2) and every Playwright run creates 2 to 4 more (about 20 across the development runs), each with a TCKN and some with an allergy. Script and Playwright accounts are all `e2e-<yyyymmddhhmm><hex>-<label>@example.test`; the script prints its addresses. **Accounts the tester registered by hand on iOS, Android and the web do not match that pattern** and must be listed separately for the clean-up. Clean-up needs the database owner: delete accounts with `email LIKE 'e2e-%@example.test'` (a TCKN-holding account cannot be deleted before its `patient_tckn` row, by the foreign key). **This clean-up has not been done.**
@@ -90,8 +95,7 @@ No defect was found in the cases run. Observations for the team:
 | Physical Android or iOS devices | Out of scope (no full device certification) | Marked not tested for the demo |
 | Cold start (first request after 15 minutes idle) | **Not measured.** The tester's run labelled cold started 552 ms after the first request, so Render was awake (Render sleeps after 15 minutes without traffic; the Android and iOS checks and my runs kept it awake). The script now prints the observed first-request time and flags a mismatch with `--run-type` | Wait at least 20 minutes with no traffic to the backend (no app open, no scripts), then run `node scripts/e2e-staging.mjs --run-type cold`; the report must show a first request over a few seconds |
 | R02, R03: timeout UI on a cold start; 429 and `Retry-After` in the UI | Not run | Manual, section 9 |
-| Retry after a failed profile save or assessment (UI) | Only the search retry was automated | Manual, section 9 |
-| Stale data in the UI (change the profile in a second browser, then assess in the first) | Proven at API level only (S01) | Manual or a two-context Playwright case |
+| Stale risk assessment in the UI (allergy removed in a second session, then confirm in the first) | The profile-list conflict is now covered in the browser (S01-UI); the assessment following the server is proven at API level (S01b) | Optional two-context case |
 | S02: late assessment response for a product that was switched away | Covered by client unit tests (`productVerificationWorkflow`), not by a browser run | Optional Playwright case with a delayed route |
 | Android/iOS rerun of the SCRUM-145 UI cases | Reuses the SCRUM-145 web evidence only | Optional |
 | ~~Full backend suite on this build~~ | **Run on PUTERCAT by the tester: no failures, all passed** (reported, totals not supplied) | Add the totals line to this report if available |
