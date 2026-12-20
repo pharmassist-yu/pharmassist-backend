@@ -19,9 +19,14 @@ SELECT 'duplicate nonces (expect 0)', COUNT(*) FROM (
 SELECT 'duplicate ciphertexts (expect 0)', COUNT(*) FROM (
   SELECT tckn_encrypted FROM patient_tckn GROUP BY tckn_encrypted HAVING COUNT(*) > 1) d;
 
--- Plaintext heuristics: a stored value that is 11 ASCII digits would be a defect.
-SELECT 'ciphertext that is 11 ASCII digits (expect 0)', COUNT(*) FROM patient_tckn
-WHERE tckn_encrypted REGEXP BINARY '^[0-9]{11}' ;
+-- Plaintext heuristics on the stored bytes (hex form, so non-printable bytes are safe to match).
+-- Exact: the whole column is 11 ASCII digits (0x30-0x39 each). Verified on a temporary MySQL 8.4:
+-- matches '12345678901', does not match the same value with one more character.
+SELECT 'ciphertext that is exactly 11 ASCII digits (expect 0)', COUNT(*) FROM patient_tckn
+WHERE HEX(tckn_encrypted) REGEXP '^(3[0-9]){11}$';
+-- Prefix: the column starts with 11 ASCII digits (would catch plaintext followed by other bytes).
+SELECT 'ciphertext that starts with 11 ASCII digits (expect 0)', COUNT(*) FROM patient_tckn
+WHERE HEX(tckn_encrypted) REGEXP '^(3[0-9]){11}';
 SELECT 'user_account columns mentioning tckn (expect 0)', COUNT(*) FROM information_schema.columns
 WHERE table_schema = DATABASE() AND table_name = 'user_account' AND LOWER(column_name) LIKE '%tckn%';
 
